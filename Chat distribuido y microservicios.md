@@ -47,7 +47,7 @@ Cada microservicio tiene su propia base de datos en ram (una base por servicio).
 
 | Clave | Valor | TTL | Renovación | Efecto en la interfaz |
 | --- | --- | --- | --- | --- |
-| presence:{usuario} | id de la instancia |   | 30 s Heartbeat del cliente cada 10 s (SET … EX 30) | Lista de usuarios en línea; al expirar, el usuario pasa a fuera de línea |
+| presence:{usuario} | id de la instancia | 30 s  | Heartbeat del cliente cada 10 s (SET … EX 30) | Lista de usuarios en línea; al expirar, el usuario pasa a fuera de línea |
 | typing:{sala}:{usu ario} | 1 | 3 s | En cada pulsación, máximo una escritura por segundo | «Ana está escribiendo…»; desaparece solo al expirar |
 
 ## RabbitMQ, worker y webhooks
@@ -64,6 +64,8 @@ Cada microservicio tiene su propia base de datos en ram (una base por servicio).
 
 
 ## Diagrama de contenedores
+
+![Diagrama del proyecto](./diagrama-de-contenedores.png)
 
 Diagrama de contenedores (C4 nivel 2) - UniChat: chat distribuido + API Gateway con microservicios
 
@@ -87,9 +89,9 @@ El despliegue mínimo tiene 15 contenedores propios más las bases de datos; las
 | redis | Redis 7 | Pub/sub entre instancias, presencia y «escribiendo» | 1 |
 | rabbitmq | RabbitMQ 3 con management | Exchange chat.events, colas q.historial, q.notificaciones y DLQ | 1 |
 | worker- notificaciones | Libre | Consumir la cola, enviar webhooks, reintentar y desviar a DLQ | 1 |
-|   | sistema-externo Libre (un servicio mínimo basta) | Recibir el webhook, guardar y mostrar los eventos | 1 |
-| bases de datos | PostgreSQL o MongoDB | Una por microservicio | 1 por servicio |
-|   | Bot de Telegram Externo (Bot API) Mostrar los mensajes en el chat de | Telegram del grupo | — |
+| sistema-externo | Libre (un servicio mínimo basta) | Recibir el webhook, guardar y mostrar los eventos | 1 |
+| bases de datos  | PostgreSQL o MongoDB | Una por microservicio | 1 por servicio |
+| Bot de Telegram  | Externo (Bot API) | Mostrar los mensajes en el chat de Telegram del grupo | — |
 
 Rutas que debe exponer el gateway:
 
@@ -108,15 +110,15 @@ Nueve historias de usuario; cada una se acepta solo si se cumple su criterio en 
 
 | ID | Como usuario quiero… | Criterio de aceptación | Evidencia técnica |
 | --- | --- | --- | --- |
-|   | HU-01 Registrarme con un nombre de usuario | Un nombre duplicado responde 409 | ms-usuarios a través del gateway |
-|   | HU-02 Crear una sala y unirme a una existente | La sala aparece en la lista de todos los usuarios | ms-salas |
-|   | HU-03 Enviar y recibir mensajes en tiempo real | Dos usuarios en instancias distintas ven los mensajes en menos de 1 s | Redis pub/sub; los logs muestran instancias distintas |
-|   | HU-04 Ver quién está en línea | Al cerrar la pestaña, el usuario sale de la lista en 30 s o menos | Clave presence:{usuario} con TTL de 30 s |
-|   | HU-05 Ver «X está escribiendo…» | Aparece al teclear y desaparece 3 s o menos después de dejar de teclear | Clave typing:{sala}:{usua rio} con TTL de 3 s |
-|   | HU-06 Consultar el historial de una sala | Al entrar a la sala veo los últimos 50 mensajes, paginados | ms-historial alimentado por q.historial |
-|   | HU-07 Enviar notificaciones a telegram y sistema externo | Cada mensaje de esa sala llega al chat de Telegram y un sistema externo | Worker → Bot API del bot propio Usa un api de un Sistema externo |
-|   | HU-08 (Administrador) Ver los mensajes en el sistema externo | Cada mensaje aparece con su eventId, sin duplicados | Worker → POST /webhook |
-|   | HU-09 Seguir chateando si cae una instancia | Al detener un chat-server o un gateway, el cliente se reconecta sin perder la conversación | Balanceadores + estado en Redis |
+| HU-01  | Registrarme con un nombre de usuario | Un nombre duplicado responde 409 | ms-usuarios a través del gateway |
+| HU-02  | Crear una sala y unirme a una existente | La sala aparece en la lista de todos los usuarios | ms-salas |
+| HU-03  | Enviar y recibir mensajes en tiempo real | Dos usuarios en instancias distintas ven los mensajes en menos de 1 s | Redis pub/sub; los logs muestran instancias distintas |
+| HU-04  | Ver quién está en línea | Al cerrar la pestaña, el usuario sale de la lista en 30 s o menos | Clave presence:{usuario} con TTL de 30 s |
+|  HU-05  | Ver «X está escribiendo…» | Aparece al teclear y desaparece 3 s o menos después de dejar de teclear | Clave typing:{sala}:{usua rio} con TTL de 3 s |
+| HU-06  | Consultar el historial de una sala | Al entrar a la sala veo los últimos 50 mensajes, paginados | ms-historial alimentado por q.historial |
+| HU-07  | Enviar notificaciones a telegram y sistema externo | Cada mensaje de esa sala llega al chat de Telegram y un sistema externo | Worker → Bot API del bot propio Usa un api de un Sistema externo |
+| HU-08  | (Administrador) Ver los mensajes en el sistema externo | Cada mensaje aparece con su eventId, sin duplicados | Worker → POST /webhook |
+| HU-09  | Seguir chateando si cae una instancia | Al detener un chat-server o un gateway, el cliente se reconecta sin perder la conversación | Balanceadores + estado en Redis |
 
 ## Rúbrica de evaluación
 
@@ -124,15 +126,15 @@ Once criterios suman 100 %; cada uno se califica de 0,0 a 5,0 y la nota final es
 
 | # | Criterio | Peso | Descripción |
 | --- | --- | --- | --- |
-| 1 | Chat con múltiples instancias y Redis pub/sub |   | 15 % 3 o más instancias; mensajes entre usuarios de instancias distintas en tiempo real; se demuestra con logs |
-| 2 |   |   | Redis como broker externo 5 % Contenedor independiente, configurado por variables de entorno, canales con nombres claros |
-| 3 | Clave TTL de presencia |   | 10 % TTL con heartbeat; la lista de en línea se actualiza sola al expirar |
-| 4 |   |   | Clave TTL de «escribiendo» 5 % TTL corto, escrituras limitadas, indicador aparece y desaparece solo |
-| 5 | RabbitMQ y worker |   | 10 % Exchange y colas durables, ack manual; si el worker cae, los mensajes se acumulan y se procesan al volver |
-| 6 | Webhooks a Telegram y al sistema externo |   | 10 % Bot propio y sistema externo reciben cada mensaje; reintentos, DLQ e idempotencia por eventId |
-| 7 | API Gateway y microservicios |   | 10 % 3 microservicios con base propia; todas las rutas de la tabla funcionando a través del gateway |
-| 8 | Balanceo antes del gateway, comprobado en la página de estadísticas de HAProxy |   | 7 % Abrir la página de estadísticas de HAProxy (p. ej. http://localhost:8404/stats), lanzar peticiones y mostrar que las sesiones se reparten entre los 2 gateways Detener un gateway, verlo caído en la página y seguir operando |
-| 9 | Balanceo dentro del API Gateway, comprobado con peticiones repetidas |   | 8 % Repetir peticiones a un endpoint de ms-usuarios que devuelva el nombre de la réplica y mostrar que responden réplicas distintas; detener una réplica y seguir sin errores |
+| 1 | Chat con múltiples instancias y Redis pub/sub | 15 %  | 3 o más instancias; mensajes entre usuarios de instancias distintas en tiempo real; se demuestra con logs |
+| 2 | Redis como broker externo  |  5 % | Contenedor independiente, configurado por variables de entorno, canales con nombres claros |
+| 3 | Clave TTL de presencia |  10 %  | TTL con heartbeat; la lista de en línea se actualiza sola al expirar |
+| 4 | Clave TTL de «escribiendo»  | 5 %  | TTL corto, escrituras limitadas, indicador aparece y desaparece solo |
+| 5 | RabbitMQ y worker | 10 %  | Exchange y colas durables, ack manual; si el worker cae, los mensajes se acumulan y se procesan al volver |
+| 6 | Webhooks a Telegram y al sistema externo | 10 %  | Bot propio y sistema externo reciben cada mensaje; reintentos, DLQ e idempotencia por eventId |
+| 7 | API Gateway y microservicios | 10 %  | 3 microservicios con base propia; todas las rutas de la tabla funcionando a través del gateway |
+| 8 | Balanceo antes del gateway, comprobado en la página de estadísticas de HAProxy | 7 %  | Abrir la página de estadísticas de HAProxy (p. ej. http://localhost:8404/stats), lanzar peticiones y mostrar que las sesiones se reparten entre los 2 gateways Detener un gateway, verlo caído en la página y seguir operando |
+| 9 | Balanceo dentro del API Gateway, comprobado con peticiones repetidas | 8 %  | Repetir peticiones a un endpoint de ms-usuarios que devuelva el nombre de la réplica y mostrar que responden réplicas distintas; detener una réplica y seguir sin errores |
 | 10 | Despliegue | 5 % | docker compose up levanta todo desde cero; |
 | 11 | Registrar con un nombre de usuario Crear una sala Unir usuario a a una sala existente Enviar y recibir mensajes en tiempo real Consultar el historial de una sala Ver el historial de mensajes | 10% |   |
-| 12 | Sustentación individual |   | 5 % Explica con precisión su parte y responde preguntas sobre todo el sistema |
+| 12 | Sustentación individual | 5 %  | Explica con precisión su parte y responde preguntas sobre todo el sistema |

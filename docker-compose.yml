@@ -1,0 +1,205 @@
+name: unichat
+
+x-go-build: &go-build
+  context: .
+  dockerfile: docker/Dockerfile
+
+services:
+  lb-externo:
+    image: haproxy:2.9-alpine
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:8404:8404"
+    volumes:
+      - ./docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    depends_on:
+      - api-gateway-1
+      - api-gateway-2
+    restart: unless-stopped
+
+  api-gateway-1:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: api-gateway
+    environment:
+      INSTANCE_ID: api-gateway-1
+      USERS_URLS: http://ms-usuarios-1:8080,http://ms-usuarios-2:8080
+      ROOMS_URLS: http://ms-salas:8080
+      HISTORY_URLS: http://ms-historial:8080
+      CHAT_URLS: http://chat-server-1:8080,http://chat-server-2:8080,http://chat-server-3:8080
+    depends_on:
+      - ms-usuarios-1
+      - ms-usuarios-2
+      - ms-salas
+      - ms-historial
+      - chat-server-1
+      - chat-server-2
+      - chat-server-3
+    restart: unless-stopped
+
+  api-gateway-2:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: api-gateway
+    environment:
+      INSTANCE_ID: api-gateway-2
+      USERS_URLS: http://ms-usuarios-1:8080,http://ms-usuarios-2:8080
+      ROOMS_URLS: http://ms-salas:8080
+      HISTORY_URLS: http://ms-historial:8080
+      CHAT_URLS: http://chat-server-1:8080,http://chat-server-2:8080,http://chat-server-3:8080
+    depends_on:
+      - ms-usuarios-1
+      - ms-usuarios-2
+      - ms-salas
+      - ms-historial
+      - chat-server-1
+      - chat-server-2
+      - chat-server-3
+    restart: unless-stopped
+
+  ms-usuarios-1:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: ms-usuarios
+    environment:
+      INSTANCE_ID: ms-usuarios-1
+    restart: unless-stopped
+
+  ms-usuarios-2:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: ms-usuarios
+    environment:
+      INSTANCE_ID: ms-usuarios-2
+    restart: unless-stopped
+
+  ms-salas:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: ms-salas
+    environment:
+      INSTANCE_ID: ms-salas-1
+    restart: unless-stopped
+
+  ms-historial:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: ms-historial
+    environment:
+      INSTANCE_ID: ms-historial-1
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  chat-server-1:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: chat-server
+    environment:
+      INSTANCE_ID: chat-server-1
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  chat-server-2:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: chat-server
+    environment:
+      INSTANCE_ID: chat-server-2
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  chat-server-3:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: chat-server
+    environment:
+      INSTANCE_ID: chat-server-3
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-notificaciones:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: worker-notificaciones
+    environment:
+      INSTANCE_ID: worker-notificaciones-1
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      EXTERNAL_WEBHOOK_URL: ${EXTERNAL_WEBHOOK_URL:-http://sistema-externo:8080/webhook}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      sistema-externo:
+        condition: service_healthy
+    restart: unless-stopped
+
+  sistema-externo:
+    build:
+      <<: *go-build
+      args:
+        SERVICE_PATH: sistema-externo
+    environment:
+      INSTANCE_ID: sistema-externo-1
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: unichat
+      RABBITMQ_DEFAULT_PASS: unichat
+    ports:
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
