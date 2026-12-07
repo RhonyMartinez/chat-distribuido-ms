@@ -49,6 +49,7 @@ type WebhookProcessor struct {
 	maxAttempts int
 	backoff     time.Duration
 	timeout     time.Duration
+	telegram    *TelegramNotifier
 }
 
 type webhookEvent struct {
@@ -108,12 +109,12 @@ func NewWebhookProcessor(url string, client HTTPDoer, wait WaitFunc, maxAttempts
 func (p *WebhookProcessor) ProcesarEvento(body []byte) (string, Outcome) {
 	var event entities.Event
 	if err := json.Unmarshal(body, &event); err != nil {
-		log.Printf("webhook attempt 1/%d eventId=%q result=permanent (invalid JSON)", p.maxAttempts, "")
+		log.Printf("destination=webhook attempt=1/%d eventId=%q result=permanent status=0", p.maxAttempts, "")
 		return "", OutcomePermanent
 	}
 	eventID := event.EventID
 	if strings.TrimSpace(event.EventID) == "" {
-		log.Printf("webhook attempt 1/%d eventId=%q result=permanent (missing eventId)", p.maxAttempts, eventID)
+		log.Printf("destination=webhook attempt=1/%d eventId=%q result=permanent status=0", p.maxAttempts, eventID)
 		return eventID, OutcomePermanent
 	}
 
@@ -125,30 +126,47 @@ func (p *WebhookProcessor) ProcesarEvento(body []byte) (string, Outcome) {
 		Fecha:   event.Fecha,
 	})
 	if err != nil {
-		log.Printf("webhook attempt 1/%d eventId=%q result=permanent (encode failed)", p.maxAttempts, eventID)
+		log.Printf("destination=webhook attempt=1/%d eventId=%q result=permanent status=0", p.maxAttempts, eventID)
 		return eventID, OutcomePermanent
 	}
 
+	webhookOutcome := p.sendWithRetry("webhook", eventID, p.url, payload, p.client)
+	telegramOutcome := OutcomeSuccess
+	if event.Notificar && p.telegram != nil && p.telegram.Enabled() {
+		telegramOutcome = p.telegram.Send(eventID, event.Sala, event.Usuario, event.Mensaje)
+	}
+	return eventID, combineOutcomes(webhookOutcome, telegramOutcome)
+}
+
+func (p *WebhookProcessor) WithTelegram(notifier *TelegramNotifier) *WebhookProcessor {
+	p.telegram = notifier
+	if notifier != nil {
+		notifier.setRetryPolicy(p.maxAttempts, p.backoff, p.timeout, p.wait)
+	}
+	return p
+}
+
+func (p *WebhookProcessor) sendWithRetry(destination, eventID, targetURL string, payload []byte, client HTTPDoer) Outcome {
 	for attempt := 1; attempt <= p.maxAttempts; attempt++ {
-		outcome, status := p.send(payload)
-		log.Printf("webhook attempt %d/%d eventId=%q result=%s status=%d", attempt, p.maxAttempts, eventID, outcome, status)
+		outcome, status := sendJSON(targetURL, payload, client, p.timeout)
+		log.Printf("destination=%s attempt=%d/%d eventId=%q result=%s status=%d", destination, attempt, p.maxAttempts, eventID, outcome, status)
 		if outcome != OutcomeRetryable || attempt == p.maxAttempts {
-			return eventID, outcome
+			return outcome
 		}
 		p.wait(p.retryDelay(attempt))
 	}
-	return eventID, OutcomeRetryable
+	return OutcomeRetryable
 }
 
-func (p *WebhookProcessor) send(payload []byte) (Outcome, int) {
-	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+func sendJSON(targetURL string, payload []byte, client HTTPDoer, timeout time.Duration) (Outcome, int) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url, bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
 	if err != nil {
 		return OutcomePermanent, 0
 	}
 	request.Header.Set("Content-Type", "application/json")
-	response, err := p.client.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return OutcomeRetryable, 0
 	}
@@ -161,6 +179,19 @@ func (p *WebhookProcessor) send(payload []byte) (Outcome, int) {
 		return OutcomeRetryable, response.StatusCode
 	}
 	return OutcomePermanent, response.StatusCode
+}
+
+func combineOutcomes(outcomes ...Outcome) Outcome {
+	result := OutcomeSuccess
+	for _, outcome := range outcomes {
+		if outcome == OutcomePermanent {
+			return OutcomePermanent
+		}
+		if outcome == OutcomeRetryable {
+			result = OutcomeRetryable
+		}
+	}
+	return result
 }
 
 func (p *WebhookProcessor) retryDelay(attempt int) time.Duration {

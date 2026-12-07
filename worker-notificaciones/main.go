@@ -11,7 +11,14 @@ import (
 )
 
 func main() {
-	processor := services.NewWebhookProcessorFromEnv(&http.Client{}, nil)
+	client := &http.Client{}
+	processor := services.NewWebhookProcessorFromEnv(client, nil)
+	telegram := services.NewTelegramNotifierFromEnv(client)
+	processor.WithTelegram(telegram)
+	log.Printf("Telegram activo=%t", telegram.Enabled())
+	if !telegram.Enabled() {
+		log.Println("Telegram desactivado: faltan TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID")
+	}
 	consumer := services.NewRabbitMQConsumer(processor, "")
 	go consumer.Run()
 
