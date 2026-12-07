@@ -70,6 +70,25 @@ func TestReceiveNewEventReturnsAccepted(t *testing.T) {
 	}
 }
 
+func TestListEmptyEventsReturnsEmptyArray(t *testing.T) {
+	router := newTestRouter()
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/webhook/events", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+	var result struct {
+		Total  int               `json:"total"`
+		Events []json.RawMessage `json:"events"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if result.Total != 0 || result.Events == nil || len(result.Events) != 0 {
+		t.Fatalf("response = %+v, want total 0 and non-nil empty events array", result)
+	}
+}
+
 func TestReceiveDuplicateEventIsStoredOnce(t *testing.T) {
 	router := newTestRouter()
 	body := `{"eventId":"evt-duplicate","sala":"general"}`

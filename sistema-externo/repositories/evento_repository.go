@@ -30,5 +30,7 @@ func (r *MemoryEventRepository) Save(event entities.Event) bool {
 func (r *MemoryEventRepository) List() []entities.Event {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return append([]entities.Event(nil), r.events...)
+	events := make([]entities.Event, len(r.events))
+	copy(events, r.events)
+	return events
 }
