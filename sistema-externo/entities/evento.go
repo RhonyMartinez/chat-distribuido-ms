@@ -1,9 +1,10 @@
 package entities
 
 type Event struct {
-	EventID string `json:"eventId"`
-	RoomID  string `json:"roomId"`
-	User    string `json:"user"`
-	Message string `json:"message"`
-	Date    string `json:"date"`
+	EventID    string `json:"eventId"`
+	Sala       string `json:"sala"`
+	Usuario    string `json:"usuario"`
+	Mensaje    string `json:"mensaje"`
+	Fecha      string `json:"fecha"`
+	RecibidoEn string `json:"recibidoEn"`
 }

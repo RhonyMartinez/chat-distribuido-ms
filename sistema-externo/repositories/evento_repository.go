@@ -8,29 +8,27 @@ import (
 
 type MemoryEventRepository struct {
 	mu     sync.RWMutex
-	events map[string]entities.Event
+	seen   map[string]struct{}
+	events []entities.Event
 }
 
 func NewMemoryEventRepository() *MemoryEventRepository {
-	return &MemoryEventRepository{events: make(map[string]entities.Event)}
+	return &MemoryEventRepository{seen: make(map[string]struct{})}
 }
 
 func (r *MemoryEventRepository) Save(event entities.Event) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, exists := r.events[event.EventID]; exists {
+	if _, exists := r.seen[event.EventID]; exists {
 		return false
 	}
-	r.events[event.EventID] = event
+	r.seen[event.EventID] = struct{}{}
+	r.events = append(r.events, event)
 	return true
 }
 
 func (r *MemoryEventRepository) List() []entities.Event {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	events := make([]entities.Event, 0, len(r.events))
-	for _, event := range r.events {
-		events = append(events, event)
-	}
-	return events
+	return append([]entities.Event(nil), r.events...)
 }

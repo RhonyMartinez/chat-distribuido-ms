@@ -1,6 +1,8 @@
 package services
 
 import (
+	"time"
+
 	"unichat/sistema-externo/dto"
 	"unichat/sistema-externo/entities"
 	"unichat/sistema-externo/repositories"
@@ -16,11 +18,12 @@ func NewWebhookService(repository *repositories.MemoryEventRepository) *WebhookS
 
 func (s *WebhookService) Receive(input dto.WebhookEvent) bool {
 	return s.repository.Save(entities.Event{
-		EventID: input.EventID,
-		RoomID:  input.RoomID,
-		User:    input.User,
-		Message: input.Message,
-		Date:    input.Date,
+		EventID:    input.EventID,
+		Sala:       input.Sala,
+		Usuario:    input.Usuario,
+		Mensaje:    input.Mensaje,
+		Fecha:      input.Fecha,
+		RecibidoEn: time.Now().UTC().Format(time.RFC3339),
 	})
 }
 

@@ -2,10 +2,10 @@ package dto
 
 type WebhookEvent struct {
 	EventID string `json:"eventId" binding:"required"`
-	RoomID  string `json:"roomId"`
-	User    string `json:"user"`
-	Message string `json:"message"`
-	Date    string `json:"date"`
+	Sala    string `json:"sala"`
+	Usuario string `json:"usuario"`
+	Mensaje string `json:"mensaje"`
+	Fecha   string `json:"fecha"`
 }
 
 type WebhookResponse struct {
