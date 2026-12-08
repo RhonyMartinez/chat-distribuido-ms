@@ -16,7 +16,7 @@ HAProxy :8080 ── estadísticas :8404
                               ├── ms-historial
                               └── chat-server-1 / 2 / 3
                                        │
-                                  Redis + RabbitMQ
+                       Redis (Pub/Sub + idempotencia) + RabbitMQ
                                        │
                               worker-notificaciones
                                 ├── Bot API Telegram
@@ -87,14 +87,20 @@ Con Compose arriba:
 
 ```powershell
 Invoke-RestMethod http://localhost:8080/health
-Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/usuarios -ContentType 'application/json' -Body '{"username":"ana"}'
+$userKey = [guid]::NewGuid().ToString()
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/usuarios -Headers @{ 'Idempotency-Key' = $userKey } -ContentType 'application/json' -Body '{"username":"ana"}'
 Invoke-RestMethod http://localhost:8080/api/usuarios/ana
-Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/salas -ContentType 'application/json' -Body '{"name":"estudio"}'
+$roomKey = [guid]::NewGuid().ToString()
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/salas -Headers @{ 'Idempotency-Key' = $roomKey } -ContentType 'application/json' -Body '{"name":"estudio"}'
 Invoke-RestMethod http://localhost:8080/api/salas
+$joinKey = [guid]::NewGuid().ToString()
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/salas/estudio/unirse -Headers @{ 'Idempotency-Key' = $joinKey } -ContentType 'application/json' -Body '{"username":"ana"}'
 ```
+
+Los POST de registro de usuario, creación de sala y unión a sala requieren `Idempotency-Key`. Genera una clave nueva por operación lógica y reutiliza la misma clave si reintentas exactamente la misma petición. Redis conserva la respuesta durante 24 horas y la comparte entre instancias; cambiar el cuerpo o la ruta manteniendo la clave devuelve `409 Conflict`, y un reintento mientras la primera petición sigue en curso también recibe `409` con `Retry-After`. Si Redis no está disponible, el servicio responde `503` sin ejecutar el POST. El registro usa Redis DB 1 y AOF en el volumen `redis_data`; el servicio externo continúa deduplicando sus webhooks mediante `eventId`.
 
 ## Estado de implementación
 
-La topología y las rutas iniciales permiten comenzar el desarrollo, pero no representan todavía todos los criterios del parcial. Falta implementar WebSocket y Redis Pub/Sub/TTL; colas, consumo y reintentos RabbitMQ/DLQ; historial persistente y paginado; notificaciones Telegram; y persistencia propia por servicio. El webhook externo actualmente almacena eventos en memoria.
+La topología y las rutas iniciales permiten comenzar el desarrollo, pero no representan todavía todos los criterios del parcial. Falta implementar WebSocket y Redis Pub/Sub/TTL; colas, consumo y reintentos RabbitMQ/DLQ; historial persistente y paginado; notificaciones Telegram; y persistencia propia por servicio. Los usuarios, salas y eventos del webhook continúan almacenándose en memoria y se pierden al reiniciar sus servicios; la idempotencia conserva resultados de reintento, no reemplaza la persistencia de negocio.
 
 Las credenciales de RabbitMQ del Compose son solo para desarrollo local. No guardes tokens reales en el repositorio; `.env` está ignorado por Git.

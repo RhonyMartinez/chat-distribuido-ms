@@ -18,10 +18,10 @@ func NewRoomController(service *services.RoomService) *RoomController {
 	return &RoomController{service: service}
 }
 
-func (h *RoomController) RegisterRoutes(router *gin.Engine) {
-	router.POST("/api/salas", h.Create)
+func (h *RoomController) RegisterRoutes(router *gin.Engine, idempotencyMiddleware gin.HandlerFunc) {
+	router.POST("/api/salas", idempotencyMiddleware, h.Create)
 	router.GET("/api/salas", h.List)
-	router.POST("/api/salas/:id/unirse", h.Join)
+	router.POST("/api/salas/:id/unirse", idempotencyMiddleware, h.Join)
 }
 
 func (h *RoomController) Health(c *gin.Context) {

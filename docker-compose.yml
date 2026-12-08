@@ -66,6 +66,10 @@ services:
         SERVICE_PATH: ms-usuarios
     environment:
       INSTANCE_ID: ms-usuarios-1
+      IDEMPOTENCY_REDIS_URL: ${IDEMPOTENCY_REDIS_URL:-redis://redis:6379/1}
+    depends_on:
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   ms-usuarios-2:
@@ -75,6 +79,10 @@ services:
         SERVICE_PATH: ms-usuarios
     environment:
       INSTANCE_ID: ms-usuarios-2
+      IDEMPOTENCY_REDIS_URL: ${IDEMPOTENCY_REDIS_URL:-redis://redis:6379/1}
+    depends_on:
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   ms-salas:
@@ -84,6 +92,10 @@ services:
         SERVICE_PATH: ms-salas
     environment:
       INSTANCE_ID: ms-salas-1
+      IDEMPOTENCY_REDIS_URL: ${IDEMPOTENCY_REDIS_URL:-redis://redis:6379/1}
+    depends_on:
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   ms-historial:
@@ -181,7 +193,9 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "no"]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -203,3 +217,6 @@ services:
       retries: 10
       start_period: 20s
     restart: unless-stopped
+
+volumes:
+  redis_data:

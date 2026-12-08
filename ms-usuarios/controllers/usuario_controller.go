@@ -18,8 +18,8 @@ func NewUserController(service *services.UserService) *UserController {
 	return &UserController{service: service}
 }
 
-func (h *UserController) RegisterRoutes(router *gin.Engine) {
-	router.POST("/api/usuarios", h.Register)
+func (h *UserController) RegisterRoutes(router *gin.Engine, idempotencyMiddleware gin.HandlerFunc) {
+	router.POST("/api/usuarios", idempotencyMiddleware, h.Register)
 	router.GET("/api/usuarios/:nombre", h.Find)
 }
 
