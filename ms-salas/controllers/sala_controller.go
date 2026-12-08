@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -40,7 +41,12 @@ func (h *RoomController) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
 		return
 	}
-	room, created := h.service.CreateWithNotifications(request.Name, request.NotificationsActive)
+	room, created, err := h.service.CreateWithNotifications(c.Request.Context(), request.Name, request.NotificationsActive)
+	if err != nil {
+		log.Printf("create room failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "room storage unavailable"})
+		return
+	}
 	if !created {
 		c.JSON(http.StatusConflict, gin.H{"error": "room already exists"})
 		return
@@ -49,11 +55,22 @@ func (h *RoomController) Create(c *gin.Context) {
 }
 
 func (h *RoomController) List(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"rooms": h.service.List()})
+	rooms, err := h.service.List(c.Request.Context())
+	if err != nil {
+		log.Printf("list rooms failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "room storage unavailable"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"rooms": rooms})
 }
 
 func (h *RoomController) Get(c *gin.Context) {
-	room, found := h.service.Get(c.Param("id"))
+	room, found, err := h.service.Get(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		log.Printf("get room failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "room storage unavailable"})
+		return
+	}
 	if !found {
 		c.JSON(http.StatusNotFound, gin.H{"error": "room not found"})
 		return
@@ -67,7 +84,12 @@ func (h *RoomController) UpdateNotifications(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "notificationsActive is required"})
 		return
 	}
-	room, found := h.service.SetNotificationsActive(c.Param("id"), *request.NotificationsActive)
+	room, found, err := h.service.SetNotificationsActive(c.Request.Context(), c.Param("id"), *request.NotificationsActive)
+	if err != nil {
+		log.Printf("update room notifications failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "room storage unavailable"})
+		return
+	}
 	if !found {
 		c.JSON(http.StatusNotFound, gin.H{"error": "room not found"})
 		return
@@ -81,7 +103,12 @@ func (h *RoomController) Join(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "username is required"})
 		return
 	}
-	room, found := h.service.Join(c.Param("id"), request.Username)
+	room, found, err := h.service.Join(c.Request.Context(), c.Param("id"), request.Username)
+	if err != nil {
+		log.Printf("join room failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "room storage unavailable"})
+		return
+	}
 	if !found {
 		c.JSON(http.StatusNotFound, gin.H{"error": "room not found"})
 		return

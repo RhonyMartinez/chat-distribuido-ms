@@ -109,7 +109,7 @@ $joinKey = [guid]::NewGuid().ToString()
 Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/salas/estudio/unirse -Headers @{ 'Idempotency-Key' = $joinKey } -ContentType 'application/json' -Body '{"username":"ana"}'
 ```
 
-Los POST de registro de usuario, creación de sala y unión a sala requieren `Idempotency-Key`. Genera una clave nueva por operación lógica y reutiliza la misma clave si reintentas exactamente la misma petición. Redis conserva la respuesta durante 24 horas y la comparte entre instancias; cambiar el cuerpo o la ruta manteniendo la clave devuelve `409 Conflict`, y un reintento mientras la primera petición sigue en curso también recibe `409` con `Retry-After`. Si Redis no está disponible, el servicio responde `503` sin ejecutar el POST. Los usuarios viven en Redis DB 0; el middleware HTTP de idempotencia usa DB 1. Redis mantiene AOF en el volumen `redis_data`; el servicio externo continúa deduplicando sus webhooks mediante `eventId`.
+Los POST de registro de usuario, creación de sala y unión a sala requieren `Idempotency-Key`. Genera una clave nueva por operación lógica y reutiliza la misma clave si reintentas exactamente la misma petición. Redis conserva la respuesta durante 24 horas y la comparte entre instancias; cambiar el cuerpo o la ruta manteniendo la clave devuelve `409 Conflict`, y un reintento mientras la primera petición sigue en curso también recibe `409` con `Retry-After`. Si Redis no está disponible, el servicio responde `503` sin ejecutar el POST. Los usuarios se guardan en PostgreSQL (`usuarios_db`); los registros heredados de Redis DB 0 se importan al arrancar. Redis DB 1 guarda idempotencia, y Redis sigue atendiendo Pub/Sub y estado efímero. Redis mantiene AOF en el volumen `redis_data`; el servicio externo continúa deduplicando sus webhooks mediante `eventId`.
 
 Para verificar automáticamente registro compartido entre solicitudes, salas, notificaciones, WebSocket, reintentos idempotentes y llegada del mensaje al historial, ejecuta desde PowerShell con Compose actualizado:
 
@@ -117,7 +117,7 @@ Para verificar automáticamente registro compartido entre solicitudes, salas, no
 .\docker\smoke-test.ps1
 ```
 
-El script crea usuarios y una sala de prueba con nombres aleatorios, conecta dos clientes WebSocket, reenvía el mismo `clientMessageId` y comprueba la entrega entre conexiones y un único registro en historial. Los nombres de prueba quedan registrados en Redis; las salas e historial de prueba quedan en memoria hasta que reinicien esos servicios.
+El script crea usuarios y una sala de prueba con nombres aleatorios, conecta dos clientes WebSocket, reenvía el mismo `clientMessageId` y comprueba la entrega entre conexiones y un único registro en historial. Los nombres de prueba quedan en PostgreSQL (`usuarios_db`), la sala en `salas_db` y el historial de prueba permanece en memoria.
 
 ## Estado de implementación
 
@@ -125,9 +125,9 @@ La aplicación tiene un cliente web funcional servido por HAProxy; registro, cre
 
 El servidor de chat publica eventos JSON persistentes en el exchange durable `chat.events`, confirma su publicación en RabbitMQ y reenvía los mensajes por Redis Pub/Sub. Los `clientMessageId` se guardan en Redis por 24 horas y reutilizan el mismo `eventId`; una repetición de un mensaje ya publicado no vuelve a publicarlo ni a difundirlo. La reserva pendiente se conserva para poder reintentar si RabbitMQ rechaza la publicación inicial.
 
-El registro de usuarios está compartido por ambas instancias mediante Redis DB 0 (con `SET NX` para evitar duplicados) y el middleware de idempotencia usa DB 1. Redis mantiene AOF en el volumen `redis_data`. Las salas, el historial y los eventos recibidos por `sistema-externo` siguen en memoria y se pierden al reiniciar sus respectivos servicios. Telegram requiere credenciales de bot y grupo configuradas solo en `.env`.
+El registro de usuarios está compartido por ambas instancias mediante PostgreSQL (`usuarios_db`) y el middleware de idempotencia usa Redis DB 1. Al iniciar, los registros heredados de Redis DB 0 se importan de forma idempotente a PostgreSQL; las nuevas altas se escriben directamente allí. Redis mantiene AOF en el volumen `redis_data` y sigue en uso para Pub/Sub y estado efímero del chat. Las salas y sus miembros se guardan en `salas_db`; el historial y los eventos recibidos por `sistema-externo` siguen en memoria. Telegram requiere credenciales de bot y grupo configuradas solo en `.env`.
 
-El Compose completo define 16 contenedores. La prueba automatizada `docker/smoke-test.ps1` recorre registro, creación y unión, abre dos WebSockets, reenvía el mismo `clientMessageId` y verifica la entrega y deduplicación en historial. Se ejecutó contra un proyecto Compose aislado con puertos propios: pasaron el registro compartido entre ambas réplicas, WebSocket, idempotencia, historial y entrega del webhook; también se probó registro/creación/envío desde navegador. El stack de prueba se retiró y el Compose de desarrollo quedó intacto. Esto valida el flujo entre dos conexiones, pero todavía no reemplaza la prueba de detener una instancia específica durante una sesión.
+El Compose completo define 17 contenedores, incluido PostgreSQL. La prueba automatizada `docker/smoke-test.ps1` recorre registro, creación y unión, abre dos WebSockets, reenvía el mismo `clientMessageId` y verifica la entrega y deduplicación en historial. Se ejecutó contra un proyecto Compose aislado con puertos propios: pasaron el registro compartido entre ambas réplicas, WebSocket, idempotencia, historial y entrega del webhook; también se probó registro/creación/envío desde navegador. El stack de prueba se retiró y el Compose de desarrollo quedó intacto. Esto valida el flujo entre dos conexiones, pero todavía no reemplaza la prueba de detener una instancia específica durante una sesión.
 
 Las credenciales de RabbitMQ del Compose son solo para desarrollo local. No guardes tokens reales en el repositorio; `.env` está ignorado por Git.
 
@@ -135,9 +135,9 @@ Las credenciales de RabbitMQ del Compose son solo para desarrollo local. No guar
 
 1. **Rhony — `docker/`, `docker-compose.yml`, `api-gateway/`:** mantener la demo HAProxy → dos gateways → Consul y coordinar cambios transversales. La prueba aislada descrita arriba ya pasó.
 2. **Cristian — `chat-server/`:** revisar la implementación WebSocket/RabbitMQ integrada y ejecutar la prueba pendiente de detener una instancia mientras hay clientes conectados; confirmar su salida de Consul, la reconexión y la entrega posterior.
-3. **Jonatan — `ms-usuarios/`, `ms-salas/`:** revisar el repositorio compartido de usuarios en Redis y el contrato `notificationsActive`; considerar persistencia de salas si el criterio de evaluación requiere conservarlas tras reinicios.
+3. **Jonatan — `ms-usuarios/`, `ms-salas/`:** ambos servicios ya persisten en sus bases PostgreSQL (`usuarios_db`, `salas_db`). Redis DB 1 permanece para idempotencia y Redis Pub/Sub para el chat.
 4. **Sergio — `ms-historial/`, `worker-notificaciones/`, `sistema-externo/`, `web-client/`:** revisar el cliente web integrado y cerrar la prueba de Telegram con credenciales locales. El cliente es un prototipo funcional que puede pulirse visualmente.
-5. **Equipo:** coordinar cualquier ajuste de contrato entre ramas; publicación de eventos y entrega a historial/webhook ya se comprobaron en el smoke test. Acordar una estrategia de persistencia para salas, historial y webhook antes de afirmar tolerancia a reinicios.
+5. **Equipo:** coordinar cualquier ajuste de contrato entre ramas; publicación de eventos y entrega a historial/webhook ya se comprobaron en el smoke test. Definir persistencia para historial y webhook antes de afirmar tolerancia a reinicios.
 
 Para ensayar la caída sin tocar el Compose de desarrollo, crea un proyecto aislado con puertos propios:
 

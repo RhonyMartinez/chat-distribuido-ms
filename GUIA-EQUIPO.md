@@ -11,7 +11,7 @@ El flujo base está integrado: la web usa HTTP y WebSocket; `chat-server` distri
 | Integrante | Carpetas de propiedad exclusiva | Entregables principales |
 | --- | --- | --- |
 | **Rhony** | `api-gateway/`, `docker/`, `docker-compose.yml`, `go.work`, `README.md`, `.env.example` | HAProxy, dos gateways, discovery/balanceo Consul, Compose y pruebas de integración. Coordina cambios transversales. |
-| **Jonatan** | `ms-usuarios/`, `ms-salas/` | Registro/consulta; salas, miembros y preferencia `notificationsActive`. Revisar el almacenamiento compartido de usuarios en Redis añadido para consistencia entre réplicas. |
+| **Jonatan** | `ms-usuarios/`, `ms-salas/` | Registro/consulta de usuarios en PostgreSQL; salas, miembros y preferencia `notificationsActive` persistidos en sus bases lógicas. |
 | **Cristian** | `chat-server/` | Revisar el WebSocket integrado, Redis Pub/Sub, presencia/typing e idempotencia; ejecutar la prueba pendiente de caída de instancia y reconexión. La publicación RabbitMQ ya está integrada y coordinada con historial/webhooks. |
 | **Sergio** | `ms-historial/`, `worker-notificaciones/`, `sistema-externo/`, `web-client/` | Historial, Telegram/webhook, reintentos/DLQ y revisión del cliente web funcional integrado por Rhony. Cerrar la prueba de Telegram con credenciales locales. |
 
@@ -23,7 +23,7 @@ Cada persona puede organizar internamente su módulo con el patrón `controllers
 - Cada servicio tiene su propio `go.mod` y `go.sum`: su responsable gestiona sus dependencias ahí. `go.work` es compartido y lo modifica Rhony solo cuando se agrega o elimina un módulo.
 - No cambien los prefijos de ruta acordados: `/api/usuarios`, `/api/salas`, `/api/historial` y `/ws`. Coordinen primero cualquier cambio de contrato JSON.
 - El evento de `chat.events` es JSON: `eventId`, `sala`, `usuario`, `mensaje`, `fecha` y `notificar`. La entrega es persistente; `eventId` se mantiene ante reintentos y se usa para deduplicar en historial/sistema externo. `notificar` proviene de `notificationsActive` de la sala.
-- Redis DB 0 comparte usuarios y datos efímeros del chat; Redis DB 1 guarda respuestas de idempotencia HTTP. Redis usa AOF en Compose. Salas, historial y eventos de `sistema-externo` siguen en memoria y se pierden al reiniciar esos servicios.
+- PostgreSQL tiene una base lógica por servicio: `salas_db` ya es usada por `ms-salas` y `usuarios_db` por ambas réplicas de `ms-usuarios`. Al iniciar, `ms-usuarios` importa de forma idempotente los registros existentes bajo `users:username:*` en Redis DB 0. Redis DB 0 sigue disponible para datos efímeros del chat; DB 1 conserva respuestas de idempotencia HTTP y AOF está habilitado. Historial y eventos de `sistema-externo` siguen en memoria y se pierden al reiniciar esos servicios.
 - En WebSocket, el cliente envía `{"type":"message","message":"...","clientMessageId":"uuid"}`. Debe conservar el mismo `clientMessageId` si reintenta el mismo envío; la clave no se debe reutilizar con contenido distinto.
 
 ## Integración reciente de `chat-server`
@@ -67,5 +67,5 @@ Consultar los pasos de ejecución y la prueba end-to-end en [`README.md`](./READ
 1. **Cristian:** hacer y reportar la prueba real de detener una réplica de chat con una conexión activa, esperar la baja de salud en Consul, verificar el failover de mensajes y reabrir el WebSocket.
 2. **Rhony:** repetir `.\docker\smoke-test.ps1` si se modifica gateway, HAProxy, Compose o contratos; hacerlo en un proyecto y puertos aislados para no parar el stack del equipo.
 3. **Sergio:** probar Telegram con un bot/grupo de prueba y secretos locales en `.env`; confirmar que historial y webhook reciben el mismo `eventId`. No compartir el token en el repositorio ni en el chat grupal.
-4. **Jonatan/equipo:** acordar si la rúbrica exige persistencia de salas e historial tras reinicios. No describir servicios en memoria como altamente disponibles.
+4. **Jonatan/equipo:** migrar usuarios a `usuarios_db` y verificar ambas réplicas. Sergio/equipo deben acordar la persistencia de historial y eventos externos; no describir servicios en memoria como altamente disponibles.
 5. Antes de integrar Gemini u otro moderador externo, acordar privacidad, falsos positivos y política ante fallos; la moderación debe preceder a RabbitMQ y al broadcast WebSocket.

@@ -1,0 +1,2 @@
+CREATE DATABASE salas_db;
+CREATE DATABASE usuarios_db;

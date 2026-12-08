@@ -9,13 +9,14 @@ import (
 	"unichat/ms-salas/config"
 	"unichat/ms-salas/consul"
 	"unichat/ms-salas/controllers"
+	"unichat/ms-salas/database"
 	"unichat/ms-salas/idempotency"
 	"unichat/ms-salas/repositories"
 	"unichat/ms-salas/services"
 )
 
 func main() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	idempotencyStore, err := idempotency.NewRedisStore(ctx, config.Env("IDEMPOTENCY_REDIS_URL", "redis://localhost:6379/1"), "ms-salas")
 	if err != nil {
@@ -27,7 +28,16 @@ func main() {
 		}
 	}()
 
-	service := services.NewRoomService(repositories.NewMemoryRoomRepository())
+	pool, err := database.Connect(ctx, config.Env("DATABASE_URL", "postgres://unichat:unichat@localhost:5432/salas_db?sslmode=disable"), 8)
+	if err != nil {
+		log.Fatalf("no fue posible conectar con PostgreSQL: %v", err)
+	}
+	defer pool.Close()
+	if err := repositories.MigrateRooms(ctx, pool); err != nil {
+		log.Fatalf("no fue posible preparar la base de datos de salas: %v", err)
+	}
+
+	service := services.NewRoomService(repositories.NewPostgresRoomRepository(pool))
 	controller := controllers.NewRoomController(service)
 	router := gin.Default()
 	router.GET("/health", controller.Health)

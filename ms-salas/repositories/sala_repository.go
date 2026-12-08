@@ -1,10 +1,19 @@
 package repositories
 
 import (
+	"context"
 	"sync"
 
 	"unichat/ms-salas/entities"
 )
+
+type RoomRepository interface {
+	Create(context.Context, entities.Room) (bool, error)
+	List(context.Context) ([]entities.Room, error)
+	Join(context.Context, string, string) (entities.Room, bool, error)
+	Get(context.Context, string) (entities.Room, bool, error)
+	SetNotificationsActive(context.Context, string, bool) (entities.Room, bool, error)
+}
 
 type MemoryRoomRepository struct {
 	mu    sync.RWMutex
@@ -15,58 +24,58 @@ func NewMemoryRoomRepository() *MemoryRoomRepository {
 	return &MemoryRoomRepository{rooms: make(map[string]entities.Room)}
 }
 
-func (r *MemoryRoomRepository) Create(room entities.Room) bool {
+func (r *MemoryRoomRepository) Create(_ context.Context, room entities.Room) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.rooms[room.ID]; exists {
-		return false
+		return false, nil
 	}
 	r.rooms[room.ID] = room
-	return true
+	return true, nil
 }
 
-func (r *MemoryRoomRepository) List() []entities.Room {
+func (r *MemoryRoomRepository) List(_ context.Context) ([]entities.Room, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	rooms := make([]entities.Room, 0, len(r.rooms))
 	for _, room := range r.rooms {
 		rooms = append(rooms, room)
 	}
-	return rooms
+	return rooms, nil
 }
 
-func (r *MemoryRoomRepository) Join(roomID, username string) (entities.Room, bool) {
+func (r *MemoryRoomRepository) Join(_ context.Context, roomID, username string) (entities.Room, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	room, exists := r.rooms[roomID]
 	if !exists {
-		return entities.Room{}, false
+		return entities.Room{}, false, nil
 	}
 	for _, member := range room.Members {
 		if member == username {
-			return room, true
+			return room, true, nil
 		}
 	}
 	room.Members = append(room.Members, username)
 	r.rooms[roomID] = room
-	return room, true
+	return room, true, nil
 }
 
-func (r *MemoryRoomRepository) Get(roomID string) (entities.Room, bool) {
+func (r *MemoryRoomRepository) Get(_ context.Context, roomID string) (entities.Room, bool, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	room, exists := r.rooms[roomID]
-	return room, exists
+	return room, exists, nil
 }
 
-func (r *MemoryRoomRepository) SetNotificationsActive(roomID string, active bool) (entities.Room, bool) {
+func (r *MemoryRoomRepository) SetNotificationsActive(_ context.Context, roomID string, active bool) (entities.Room, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	room, exists := r.rooms[roomID]
 	if !exists {
-		return entities.Room{}, false
+		return entities.Room{}, false, nil
 	}
 	room.NotificationsActive = active
 	r.rooms[roomID] = room
-	return room, true
+	return room, true, nil
 }

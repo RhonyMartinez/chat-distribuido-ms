@@ -172,7 +172,7 @@ try {
 } finally {
 	foreach ($socket in $sockets) {
 		if ($socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
-			[void]$socket.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, "smoke test complete", [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+			[void]$socket.CloseOutputAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, "smoke test complete", [Threading.CancellationToken]::None).GetAwaiter().GetResult()
 		}
 		$socket.Dispose()
 	}

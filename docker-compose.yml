@@ -93,12 +93,15 @@ services:
       INSTANCE_ID: ms-usuarios-1
       CONSUL_ADDR: http://consul:8500
       CONSUL_SERVICE_ADDRESS: ms-usuarios-1
+      DATABASE_URL: ${MS_USUARIOS_DATABASE_URL:-postgres://${POSTGRES_USER:-unichat}:${POSTGRES_PASSWORD:-unichat}@postgres:5432/usuarios_db?sslmode=disable}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       IDEMPOTENCY_REDIS_URL: ${IDEMPOTENCY_REDIS_URL:-redis://redis:6379/1}
     depends_on:
       consul:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     restart: unless-stopped
 
@@ -111,12 +114,15 @@ services:
       INSTANCE_ID: ms-usuarios-2
       CONSUL_ADDR: http://consul:8500
       CONSUL_SERVICE_ADDRESS: ms-usuarios-2
+      DATABASE_URL: ${MS_USUARIOS_DATABASE_URL:-postgres://${POSTGRES_USER:-unichat}:${POSTGRES_PASSWORD:-unichat}@postgres:5432/usuarios_db?sslmode=disable}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       IDEMPOTENCY_REDIS_URL: ${IDEMPOTENCY_REDIS_URL:-redis://redis:6379/1}
     depends_on:
       consul:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     restart: unless-stopped
 
@@ -129,11 +135,14 @@ services:
       INSTANCE_ID: ms-salas-1
       CONSUL_ADDR: http://consul:8500
       CONSUL_SERVICE_ADDRESS: ms-salas
+      DATABASE_URL: ${MS_SALAS_DATABASE_URL:-postgres://${POSTGRES_USER:-unichat}:${POSTGRES_PASSWORD:-unichat}@postgres:5432/salas_db?sslmode=disable}
       IDEMPOTENCY_REDIS_URL: ${IDEMPOTENCY_REDIS_URL:-redis://redis:6379/1}
     depends_on:
       consul:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     restart: unless-stopped
 
@@ -267,6 +276,25 @@ services:
       retries: 10
     restart: unless-stopped
 
+  postgres:
+    image: postgres:16-alpine
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-unichat}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unichat}
+      POSTGRES_DB: ${POSTGRES_DB:-unichat}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
   rabbitmq:
     image: rabbitmq:3-management-alpine
     environment:
@@ -283,4 +311,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  postgres_data:
   redis_data:

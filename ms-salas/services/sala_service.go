@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"strings"
 
 	"unichat/ms-salas/entities"
@@ -8,21 +9,21 @@ import (
 )
 
 type RoomService struct {
-	repository *repositories.MemoryRoomRepository
+	repository repositories.RoomRepository
 }
 
-func NewRoomService(repository *repositories.MemoryRoomRepository) *RoomService {
+func NewRoomService(repository repositories.RoomRepository) *RoomService {
 	return &RoomService{repository: repository}
 }
 
-func (s *RoomService) Create(name string) (entities.Room, bool) {
-	return s.CreateWithNotifications(name, false)
+func (s *RoomService) Create(ctx context.Context, name string) (entities.Room, bool, error) {
+	return s.CreateWithNotifications(ctx, name, false)
 }
 
-func (s *RoomService) CreateWithNotifications(name string, notificationsActive bool) (entities.Room, bool) {
+func (s *RoomService) CreateWithNotifications(ctx context.Context, name string, notificationsActive bool) (entities.Room, bool, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return entities.Room{}, false
+		return entities.Room{}, false, nil
 	}
 	room := entities.Room{
 		ID:                  name,
@@ -30,25 +31,26 @@ func (s *RoomService) CreateWithNotifications(name string, notificationsActive b
 		Members:             []string{},
 		NotificationsActive: notificationsActive,
 	}
-	return room, s.repository.Create(room)
+	created, err := s.repository.Create(ctx, room)
+	return room, created, err
 }
 
-func (s *RoomService) List() []entities.Room {
-	return s.repository.List()
+func (s *RoomService) List(ctx context.Context) ([]entities.Room, error) {
+	return s.repository.List(ctx)
 }
 
-func (s *RoomService) Get(roomID string) (entities.Room, bool) {
-	return s.repository.Get(roomID)
+func (s *RoomService) Get(ctx context.Context, roomID string) (entities.Room, bool, error) {
+	return s.repository.Get(ctx, roomID)
 }
 
-func (s *RoomService) SetNotificationsActive(roomID string, active bool) (entities.Room, bool) {
-	return s.repository.SetNotificationsActive(roomID, active)
+func (s *RoomService) SetNotificationsActive(ctx context.Context, roomID string, active bool) (entities.Room, bool, error) {
+	return s.repository.SetNotificationsActive(ctx, roomID, active)
 }
 
-func (s *RoomService) Join(roomID, username string) (entities.Room, bool) {
+func (s *RoomService) Join(ctx context.Context, roomID, username string) (entities.Room, bool, error) {
 	username = strings.TrimSpace(username)
 	if username == "" {
-		return entities.Room{}, false
+		return entities.Room{}, false, nil
 	}
-	return s.repository.Join(roomID, username)
+	return s.repository.Join(ctx, roomID, username)
 }
