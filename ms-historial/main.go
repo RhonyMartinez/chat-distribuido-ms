@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"log"
+	"os"
 
+	"unichat/ms-historial/consul"
 	"unichat/ms-historial/controllers"
 	"unichat/ms-historial/repositories"
 	"unichat/ms-historial/services"
@@ -19,8 +22,15 @@ func main() {
 	router := gin.Default()
 	router.GET("/health", controllers.Health)
 	controllers.NewHistoryController(service).RegisterRoutes(router)
+	if err := consul.RegistrarDesdeEntorno(context.Background(), "ms-historial", "ms-historial"); err != nil {
+		log.Fatalf("no fue posible registrar ms-historial en Consul: %v", err)
+	}
 	log.Println("ms-historial escuchando en :8080")
-	if err := router.Run(":8080"); err != nil {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	if err := router.Run(":" + port); err != nil {
 		log.Fatalf("no fue posible iniciar ms-historial: %v", err)
 	}
 }

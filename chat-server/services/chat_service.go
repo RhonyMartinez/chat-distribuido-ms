@@ -1,0 +1,225 @@
+package services
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"unichat/chat-server/entities"
+	"unichat/chat-server/repositories"
+)
+
+var (
+	ErrRoomNotFound        = errors.New("room not found")
+	ErrNotRoomMember       = errors.New("user is not a member of the room")
+	ErrInvalidMessage      = errors.New("message is invalid")
+	ErrIdempotencyConflict = errors.New("clientMessageId was already used with a different message")
+)
+
+type RoomDirectory interface {
+	Get(context.Context, string) (entities.Room, error)
+}
+
+type EventPublisher interface {
+	Publish(context.Context, entities.MessageEvent) error
+}
+
+type RoomBroadcaster interface {
+	Publish(context.Context, string, []byte) error
+}
+
+type MessageKeyStore interface {
+	Get(context.Context, string) (string, bool, error)
+	SetIfAbsent(context.Context, string, string, time.Duration) (bool, error)
+	Set(context.Context, string, string, time.Duration) error
+}
+
+type ChatService struct {
+	rooms       RoomDirectory
+	events      EventPublisher
+	broadcaster RoomBroadcaster
+	messageKeys MessageKeyStore
+	instanceID  string
+}
+
+type roomMessage struct {
+	Type      string `json:"type"`
+	EventID   string `json:"eventId"`
+	Sala      string `json:"sala"`
+	Usuario   string `json:"usuario"`
+	Mensaje   string `json:"mensaje"`
+	Fecha     string `json:"fecha"`
+	Notificar bool   `json:"notificar"`
+	Instancia string `json:"instancia"`
+}
+
+type messageKeyRecord struct {
+	Event       entities.MessageEvent `json:"event"`
+	Fingerprint string                `json:"fingerprint"`
+	Published   bool                  `json:"published"`
+}
+
+func NewChatService(rooms RoomDirectory, events EventPublisher, broadcaster RoomBroadcaster, keys MessageKeyStore, instanceID string) *ChatService {
+	return &ChatService{rooms: rooms, events: events, broadcaster: broadcaster, messageKeys: keys, instanceID: instanceID}
+}
+
+func (s *ChatService) Room(ctx context.Context, roomID, username string) (entities.Room, error) {
+	roomID = strings.TrimSpace(roomID)
+	username = strings.TrimSpace(username)
+	if roomID == "" || username == "" {
+		return entities.Room{}, ErrInvalidMessage
+	}
+	room, err := s.rooms.Get(ctx, roomID)
+	if errors.Is(err, repositories.ErrRoomNotFound) {
+		return entities.Room{}, ErrRoomNotFound
+	}
+	if err != nil {
+		return entities.Room{}, fmt.Errorf("load room: %w", err)
+	}
+	for _, member := range room.Members {
+		if member == username {
+			return room, nil
+		}
+	}
+	return entities.Room{}, ErrNotRoomMember
+}
+
+func (s *ChatService) SendMessage(ctx context.Context, roomID, username, clientMessageID, message string) (entities.MessageEvent, error) {
+	roomID = strings.TrimSpace(roomID)
+	username = strings.TrimSpace(username)
+	clientMessageID = strings.TrimSpace(clientMessageID)
+	message = strings.TrimSpace(message)
+	if roomID == "" || username == "" || clientMessageID == "" || len(clientMessageID) > 128 ||
+		message == "" || !utf8.ValidString(message) || utf8.RuneCountInString(message) > 2000 {
+		return entities.MessageEvent{}, ErrInvalidMessage
+	}
+	room, err := s.Room(ctx, roomID, username)
+	if err != nil {
+		return entities.MessageEvent{}, err
+	}
+	event, key, published, err := s.eventForMessage(ctx, roomID, username, clientMessageID, message, room.NotificationsActive)
+	if err != nil {
+		return entities.MessageEvent{}, fmt.Errorf("reserve message idempotency key: %w", err)
+	}
+	if published {
+		return event, nil
+	}
+	if err := s.events.Publish(ctx, event); err != nil {
+		return entities.MessageEvent{}, fmt.Errorf("persist chat event: %w", err)
+	}
+	value, found, err := s.messageKeys.Get(ctx, key)
+	if err != nil {
+		return event, fmt.Errorf("read message idempotency record: %w", err)
+	}
+	if !found {
+		return event, errors.New("message idempotency record disappeared after publish")
+	}
+	var record messageKeyRecord
+	if err := json.Unmarshal([]byte(value), &record); err != nil {
+		return event, fmt.Errorf("decode message idempotency record: %w", err)
+	}
+	record.Published = true
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return event, fmt.Errorf("encode published message idempotency record: %w", err)
+	}
+	if err := s.messageKeys.Set(ctx, key, string(encoded), 24*time.Hour); err != nil {
+		return event, fmt.Errorf("mark message as published: %w", err)
+	}
+	realtime, err := json.Marshal(roomMessage{
+		Type:      "message",
+		EventID:   event.EventID,
+		Sala:      event.Sala,
+		Usuario:   event.Usuario,
+		Mensaje:   event.Mensaje,
+		Fecha:     event.Fecha,
+		Notificar: event.Notificar,
+		Instancia: s.instanceID,
+	})
+	if err != nil {
+		return entities.MessageEvent{}, fmt.Errorf("encode realtime message: %w", err)
+	}
+	if err := s.broadcaster.Publish(ctx, roomID, realtime); err != nil {
+		return event, fmt.Errorf("message persisted but realtime delivery failed: %w", err)
+	}
+	return event, nil
+}
+
+func (s *ChatService) eventForMessage(ctx context.Context, room, username, clientMessageID, message string, notify bool) (entities.MessageEvent, string, bool, error) {
+	hash := sha256.Sum256([]byte(room + "\x00" + username + "\x00" + clientMessageID))
+	key := "chat:message-id:" + hex.EncodeToString(hash[:])
+	fingerprintHash := sha256.Sum256([]byte(message))
+	fingerprint := hex.EncodeToString(fingerprintHash[:])
+	value, found, err := s.messageKeys.Get(ctx, key)
+	if err != nil {
+		return entities.MessageEvent{}, "", false, err
+	}
+	if found {
+		event, published, err := decodeMessageRecord(value, fingerprint)
+		return event, key, published, err
+	}
+	eventID, err := newUUID()
+	if err != nil {
+		return entities.MessageEvent{}, "", false, err
+	}
+	record := messageKeyRecord{
+		Event: entities.MessageEvent{
+			EventID:   eventID,
+			Sala:      room,
+			Usuario:   username,
+			Mensaje:   message,
+			Fecha:     time.Now().UTC().Format(time.RFC3339Nano),
+			Notificar: notify,
+		},
+		Fingerprint: fingerprint,
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return entities.MessageEvent{}, "", false, fmt.Errorf("encode idempotency record: %w", err)
+	}
+	created, err := s.messageKeys.SetIfAbsent(ctx, key, string(encoded), 24*time.Hour)
+	if err != nil {
+		return entities.MessageEvent{}, "", false, err
+	}
+	if created {
+		return record.Event, key, false, nil
+	}
+	value, found, err = s.messageKeys.Get(ctx, key)
+	if err != nil {
+		return entities.MessageEvent{}, "", false, err
+	}
+	if !found {
+		return entities.MessageEvent{}, "", false, errors.New("idempotency record disappeared during reservation")
+	}
+	event, published, err := decodeMessageRecord(value, fingerprint)
+	return event, key, published, err
+}
+
+func decodeMessageRecord(value, fingerprint string) (entities.MessageEvent, bool, error) {
+	var record messageKeyRecord
+	if err := json.Unmarshal([]byte(value), &record); err != nil {
+		return entities.MessageEvent{}, false, fmt.Errorf("decode idempotency record: %w", err)
+	}
+	if record.Fingerprint != fingerprint {
+		return entities.MessageEvent{}, false, ErrIdempotencyConflict
+	}
+	return record.Event, record.Published, nil
+}
+
+func newUUID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", fmt.Errorf("generate event ID: %w", err)
+	}
+	id[6] = (id[6] & 0x0f) | 0x40
+	id[8] = (id[8] & 0x3f) | 0x80
+	encoded := hex.EncodeToString(id[:])
+	return encoded[:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:], nil
+}

@@ -15,6 +15,19 @@ services:
     depends_on:
       - api-gateway-1
       - api-gateway-2
+      - web-client
+    restart: unless-stopped
+
+  consul:
+    image: hashicorp/consul:1.19
+    command: ["agent", "-dev", "-client=0.0.0.0", "-ui"]
+    ports:
+      - "127.0.0.1:${CONSUL_PORT:-8500}:8500"
+    healthcheck:
+      test: ["CMD", "consul", "members"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     restart: unless-stopped
 
   api-gateway-1:
@@ -24,18 +37,24 @@ services:
         SERVICE_PATH: api-gateway
     environment:
       INSTANCE_ID: api-gateway-1
-      USERS_URLS: http://ms-usuarios-1:8080,http://ms-usuarios-2:8080
-      ROOMS_URLS: http://ms-salas:8080
-      HISTORY_URLS: http://ms-historial:8080
-      CHAT_URLS: http://chat-server-1:8080,http://chat-server-2:8080,http://chat-server-3:8080
+      CONSUL_ADDR: http://consul:8500
     depends_on:
-      - ms-usuarios-1
-      - ms-usuarios-2
-      - ms-salas
-      - ms-historial
-      - chat-server-1
-      - chat-server-2
-      - chat-server-3
+      consul:
+        condition: service_healthy
+      ms-usuarios-1:
+        condition: service_started
+      ms-usuarios-2:
+        condition: service_started
+      ms-salas:
+        condition: service_started
+      ms-historial:
+        condition: service_started
+      chat-server-1:
+        condition: service_started
+      chat-server-2:
+        condition: service_started
+      chat-server-3:
+        condition: service_started
     restart: unless-stopped
 
   api-gateway-2:
@@ -45,18 +64,24 @@ services:
         SERVICE_PATH: api-gateway
     environment:
       INSTANCE_ID: api-gateway-2
-      USERS_URLS: http://ms-usuarios-1:8080,http://ms-usuarios-2:8080
-      ROOMS_URLS: http://ms-salas:8080
-      HISTORY_URLS: http://ms-historial:8080
-      CHAT_URLS: http://chat-server-1:8080,http://chat-server-2:8080,http://chat-server-3:8080
+      CONSUL_ADDR: http://consul:8500
     depends_on:
-      - ms-usuarios-1
-      - ms-usuarios-2
-      - ms-salas
-      - ms-historial
-      - chat-server-1
-      - chat-server-2
-      - chat-server-3
+      consul:
+        condition: service_healthy
+      ms-usuarios-1:
+        condition: service_started
+      ms-usuarios-2:
+        condition: service_started
+      ms-salas:
+        condition: service_started
+      ms-historial:
+        condition: service_started
+      chat-server-1:
+        condition: service_started
+      chat-server-2:
+        condition: service_started
+      chat-server-3:
+        condition: service_started
     restart: unless-stopped
 
   ms-usuarios-1:
@@ -66,8 +91,13 @@ services:
         SERVICE_PATH: ms-usuarios
     environment:
       INSTANCE_ID: ms-usuarios-1
+      CONSUL_ADDR: http://consul:8500
+      CONSUL_SERVICE_ADDRESS: ms-usuarios-1
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       IDEMPOTENCY_REDIS_URL: ${IDEMPOTENCY_REDIS_URL:-redis://redis:6379/1}
     depends_on:
+      consul:
+        condition: service_healthy
       redis:
         condition: service_healthy
     restart: unless-stopped
@@ -79,8 +109,13 @@ services:
         SERVICE_PATH: ms-usuarios
     environment:
       INSTANCE_ID: ms-usuarios-2
+      CONSUL_ADDR: http://consul:8500
+      CONSUL_SERVICE_ADDRESS: ms-usuarios-2
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       IDEMPOTENCY_REDIS_URL: ${IDEMPOTENCY_REDIS_URL:-redis://redis:6379/1}
     depends_on:
+      consul:
+        condition: service_healthy
       redis:
         condition: service_healthy
     restart: unless-stopped
@@ -92,8 +127,12 @@ services:
         SERVICE_PATH: ms-salas
     environment:
       INSTANCE_ID: ms-salas-1
+      CONSUL_ADDR: http://consul:8500
+      CONSUL_SERVICE_ADDRESS: ms-salas
       IDEMPOTENCY_REDIS_URL: ${IDEMPOTENCY_REDIS_URL:-redis://redis:6379/1}
     depends_on:
+      consul:
+        condition: service_healthy
       redis:
         condition: service_healthy
     restart: unless-stopped
@@ -105,8 +144,12 @@ services:
         SERVICE_PATH: ms-historial
     environment:
       INSTANCE_ID: ms-historial-1
+      CONSUL_ADDR: http://consul:8500
+      CONSUL_SERVICE_ADDRESS: ms-historial
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
     depends_on:
+      consul:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
@@ -118,9 +161,13 @@ services:
         SERVICE_PATH: chat-server
     environment:
       INSTANCE_ID: chat-server-1
+      CONSUL_ADDR: http://consul:8500
+      CONSUL_SERVICE_ADDRESS: chat-server-1
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
     depends_on:
+      consul:
+        condition: service_healthy
       redis:
         condition: service_healthy
       rabbitmq:
@@ -134,9 +181,13 @@ services:
         SERVICE_PATH: chat-server
     environment:
       INSTANCE_ID: chat-server-2
+      CONSUL_ADDR: http://consul:8500
+      CONSUL_SERVICE_ADDRESS: chat-server-2
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
     depends_on:
+      consul:
+        condition: service_healthy
       redis:
         condition: service_healthy
       rabbitmq:
@@ -150,9 +201,13 @@ services:
         SERVICE_PATH: chat-server
     environment:
       INSTANCE_ID: chat-server-3
+      CONSUL_ADDR: http://consul:8500
+      CONSUL_SERVICE_ADDRESS: chat-server-3
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
     depends_on:
+      consul:
+        condition: service_healthy
       redis:
         condition: service_healthy
       rabbitmq:
@@ -194,6 +249,12 @@ services:
       retries: 10
     restart: unless-stopped
 
+  web-client:
+    build:
+      context: ./web-client
+      dockerfile: Dockerfile
+    restart: unless-stopped
+
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
@@ -212,7 +273,7 @@ services:
       RABBITMQ_DEFAULT_USER: unichat
       RABBITMQ_DEFAULT_PASS: unichat
     ports:
-      - "127.0.0.1:15672:15672"
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s

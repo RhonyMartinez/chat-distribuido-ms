@@ -21,6 +21,8 @@ func NewRoomController(service *services.RoomService) *RoomController {
 func (h *RoomController) RegisterRoutes(router *gin.Engine, idempotencyMiddleware gin.HandlerFunc) {
 	router.POST("/api/salas", idempotencyMiddleware, h.Create)
 	router.GET("/api/salas", h.List)
+	router.GET("/api/salas/:id", h.Get)
+	router.PATCH("/api/salas/:id/notificaciones", h.UpdateNotifications)
 	router.POST("/api/salas/:id/unirse", idempotencyMiddleware, h.Join)
 }
 
@@ -38,7 +40,7 @@ func (h *RoomController) Create(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
 		return
 	}
-	room, created := h.service.Create(request.Name)
+	room, created := h.service.CreateWithNotifications(request.Name, request.NotificationsActive)
 	if !created {
 		c.JSON(http.StatusConflict, gin.H{"error": "room already exists"})
 		return
@@ -48,6 +50,29 @@ func (h *RoomController) Create(c *gin.Context) {
 
 func (h *RoomController) List(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"rooms": h.service.List()})
+}
+
+func (h *RoomController) Get(c *gin.Context) {
+	room, found := h.service.Get(c.Param("id"))
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": "room not found"})
+		return
+	}
+	c.JSON(http.StatusOK, room)
+}
+
+func (h *RoomController) UpdateNotifications(c *gin.Context) {
+	var request dto.UpdateNotificationsRequest
+	if err := c.ShouldBindJSON(&request); err != nil || request.NotificationsActive == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "notificationsActive is required"})
+		return
+	}
+	room, found := h.service.SetNotificationsActive(c.Param("id"), *request.NotificationsActive)
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": "room not found"})
+		return
+	}
+	c.JSON(http.StatusOK, room)
 }
 
 func (h *RoomController) Join(c *gin.Context) {

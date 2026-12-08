@@ -1,28 +1,40 @@
 package services
 
 import (
+	"context"
 	"strings"
 
 	"unichat/ms-usuarios/entities"
-	"unichat/ms-usuarios/repositories"
 )
 
 type UserService struct {
-	repository *repositories.MemoryUserRepository
+	repository userRepository
 }
 
-func NewUserService(repository *repositories.MemoryUserRepository) *UserService {
+type userRepository interface {
+	Create(context.Context, entities.User) (bool, error)
+	Find(context.Context, string) (entities.User, bool, error)
+}
+
+func NewUserService(repository userRepository) *UserService {
 	return &UserService{repository: repository}
 }
 
-func (s *UserService) Register(username string) (entities.User, bool) {
+func (s *UserService) Register(ctx context.Context, username string) (entities.User, bool, error) {
 	user := entities.User{Username: strings.TrimSpace(username)}
-	if user.Username == "" || !s.repository.Create(user) {
-		return entities.User{}, false
+	if user.Username == "" {
+		return entities.User{}, false, nil
 	}
-	return user, true
+	created, err := s.repository.Create(ctx, user)
+	if err != nil {
+		return entities.User{}, false, err
+	}
+	if !created {
+		return entities.User{}, false, nil
+	}
+	return user, true, nil
 }
 
-func (s *UserService) Find(username string) (entities.User, bool) {
-	return s.repository.Find(username)
+func (s *UserService) Find(ctx context.Context, username string) (entities.User, bool, error) {
+	return s.repository.Find(ctx, username)
 }

@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"context"
 	"sync"
 
 	"unichat/ms-usuarios/entities"
@@ -15,19 +16,19 @@ func NewMemoryUserRepository() *MemoryUserRepository {
 	return &MemoryUserRepository{users: make(map[string]entities.User)}
 }
 
-func (r *MemoryUserRepository) Create(user entities.User) bool {
+func (r *MemoryUserRepository) Create(_ context.Context, user entities.User) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.users[user.Username]; exists {
-		return false
+		return false, nil
 	}
 	r.users[user.Username] = user
-	return true
+	return true, nil
 }
 
-func (r *MemoryUserRepository) Find(username string) (entities.User, bool) {
+func (r *MemoryUserRepository) Find(_ context.Context, username string) (entities.User, bool, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	user, exists := r.users[username]
-	return user, exists
+	return user, exists, nil
 }

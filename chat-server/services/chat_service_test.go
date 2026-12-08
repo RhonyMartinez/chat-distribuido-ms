@@ -1,0 +1,191 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"unichat/chat-server/entities"
+	"unichat/chat-server/repositories"
+)
+
+type fakeRoomDirectory struct {
+	room entities.Room
+	err  error
+}
+
+func (f fakeRoomDirectory) Get(context.Context, string) (entities.Room, error) {
+	return f.room, f.err
+}
+
+type fakeEventPublisher struct {
+	events []entities.MessageEvent
+}
+
+func (f *fakeEventPublisher) Publish(_ context.Context, event entities.MessageEvent) error {
+	f.events = append(f.events, event)
+	return nil
+}
+
+type fakeRoomBroadcaster struct {
+	room     string
+	messages [][]byte
+}
+
+func (f *fakeRoomBroadcaster) Publish(_ context.Context, room string, message []byte) error {
+	f.room = room
+	f.messages = append(f.messages, append([]byte(nil), message...))
+	return nil
+}
+
+type fakeMessageKeyStore struct {
+	mu     sync.Mutex
+	values map[string]string
+}
+
+func (f *fakeMessageKeyStore) Get(_ context.Context, key string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	value, exists := f.values[key]
+	return value, exists, nil
+}
+
+func (f *fakeMessageKeyStore) SetIfAbsent(_ context.Context, key, value string, ttl time.Duration) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.values == nil {
+		f.values = make(map[string]string)
+	}
+	if _, exists := f.values[key]; exists {
+		return false, nil
+	}
+	if ttl != 24*time.Hour {
+		return false, errors.New("unexpected idempotency TTL")
+	}
+	f.values[key] = value
+	return true, nil
+}
+
+func (f *fakeMessageKeyStore) Set(_ context.Context, key, value string, _ time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.values[key] = value
+	return nil
+}
+
+func TestSendMessagePublishesStableEventWithRoomPreference(t *testing.T) {
+	events := &fakeEventPublisher{}
+	realtime := &fakeRoomBroadcaster{}
+	service := NewChatService(
+		fakeRoomDirectory{room: entities.Room{
+			ID: "general", Members: []string{"ana"}, NotificationsActive: true,
+		}},
+		events,
+		realtime,
+		&fakeMessageKeyStore{},
+		"chat-server-2",
+	)
+
+	first, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "hola")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "hola")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.EventID == "" || retry.EventID != first.EventID || retry.Fecha != first.Fecha || !retry.Notificar {
+		t.Fatalf("replayed event changed: first=%#v retry=%#v", first, retry)
+	}
+	if len(events.events) != 1 || events.events[0] != first {
+		t.Fatalf("idempotent retry published again: %#v", events.events)
+	}
+	if realtime.room != "general" || len(realtime.messages) != 1 {
+		t.Fatalf("realtime publication = room %q, messages %d", realtime.room, len(realtime.messages))
+	}
+}
+
+func TestSendMessageRetryRepublishesWhenInitialPersistenceFailed(t *testing.T) {
+	publisher := &failOncePublisher{}
+	service := NewChatService(
+		fakeRoomDirectory{room: entities.Room{ID: "general", Members: []string{"ana"}}},
+		publisher,
+		&fakeRoomBroadcaster{},
+		&fakeMessageKeyStore{},
+		"chat-server-1",
+	)
+	if _, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "hola"); err == nil {
+		t.Fatal("first publish unexpectedly succeeded")
+	}
+	retry, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "hola")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(publisher.events) != 2 || publisher.events[0].EventID != publisher.events[1].EventID || publisher.events[1] != retry {
+		t.Fatalf("retry did not reuse its reserved event: %#v", publisher.events)
+	}
+}
+
+type failOncePublisher struct {
+	events []entities.MessageEvent
+}
+
+func (p *failOncePublisher) Publish(_ context.Context, event entities.MessageEvent) error {
+	p.events = append(p.events, event)
+	if len(p.events) == 1 {
+		return errors.New("temporary RabbitMQ failure")
+	}
+	return nil
+}
+
+func TestSendMessageRejectsKeyReuseWithDifferentContent(t *testing.T) {
+	events := &fakeEventPublisher{}
+	service := NewChatService(
+		fakeRoomDirectory{room: entities.Room{ID: "general", Members: []string{"ana"}}},
+		events,
+		&fakeRoomBroadcaster{},
+		&fakeMessageKeyStore{},
+		"chat-server-1",
+	)
+	if _, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "hola"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "otro"); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("reuse with changed message error = %v, want ErrIdempotencyConflict", err)
+	}
+	if len(events.events) != 1 {
+		t.Fatalf("changed message was published: %d event(s)", len(events.events))
+	}
+}
+
+func TestSendMessageRequiresRoomMembership(t *testing.T) {
+	events := &fakeEventPublisher{}
+	service := NewChatService(
+		fakeRoomDirectory{room: entities.Room{ID: "general", Members: []string{"ana"}}},
+		events,
+		&fakeRoomBroadcaster{},
+		&fakeMessageKeyStore{},
+		"chat-server-1",
+	)
+	if _, err := service.SendMessage(context.Background(), "general", "luis", "client-msg-1", "hola"); !errors.Is(err, ErrNotRoomMember) {
+		t.Fatalf("non-member error = %v, want ErrNotRoomMember", err)
+	}
+	if len(events.events) != 0 {
+		t.Fatalf("non-member message was published: %d event(s)", len(events.events))
+	}
+}
+
+func TestRoomMapsMissingDirectoryRoom(t *testing.T) {
+	service := NewChatService(
+		fakeRoomDirectory{err: repositories.ErrRoomNotFound},
+		&fakeEventPublisher{},
+		&fakeRoomBroadcaster{},
+		&fakeMessageKeyStore{},
+		"chat-server-1",
+	)
+	if _, err := service.Room(context.Background(), "missing", "ana"); !errors.Is(err, ErrRoomNotFound) {
+		t.Fatalf("missing room error = %v, want ErrRoomNotFound", err)
+	}
+}

@@ -1,26 +1,28 @@
 # UniChat distribuido
 
-Chat distribuido por salas construido como aplicaciones Go independientes. La topología inicial conserva dos niveles de balanceo: HAProxy reparte entre dos API Gateways y el gateway enruta y balancea hacia las instancias de cada servicio.
+Chat distribuido por salas construido como aplicaciones Go independientes. HAProxy sirve el cliente web y reparte API/WebSocket entre dos API Gateways; cada gateway descubre instancias saludables mediante Consul y las balancea del lado del cliente.
 
 ## Arquitectura
 
 ```text
-Cliente web (pendiente) / clientes HTTP-WebSocket
+Cliente web (http://localhost:8080)
         │
         ▼
 HAProxy :8080 ── estadísticas :8404
         │
-        ├── api-gateway-1 ─┐
-        └── api-gateway-2 ─┴── ms-usuarios-1 / ms-usuarios-2
-                              ├── ms-salas
-                              ├── ms-historial
-                              └── chat-server-1 / 2 / 3
-                                       │
-                       Redis (Pub/Sub + idempotencia) + RabbitMQ
-                                       │
-                              worker-notificaciones
-                                ├── Bot API Telegram
-                                └── sistema-externo
+        ├── /, assets ─────────────── web-client
+        └── /api, /ws ── api-gateway-1 / 2 ── Consul
+                                             ├── ms-usuarios-1 / 2
+                                             ├── ms-salas
+                                             ├── ms-historial
+                                             └── chat-server-1 / 2 / 3
+                                                       │
+                                       Redis Pub/Sub + idempotencia
+                                       RabbitMQ durable exchange/queues
+                                                       │
+                                              worker-notificaciones
+                                                ├── Bot API Telegram
+                                                └── sistema-externo
 ```
 
 Cada servicio tiene su propio módulo Go. Los servicios de negocio siguen capas de controladores, servicios, repositorios, entidades y DTO; el gateway separa configuración de rutas, proxy y controladores. El archivo [`GUIA-EQUIPO.md`](./GUIA-EQUIPO.md) define los límites de propiedad del código.
@@ -29,13 +31,13 @@ Cada servicio tiene su propio módulo Go. Los servicios de negocio siguen capas 
 
 ```text
 ├── api-gateway/             Rutas, proxy y balanceo interno
-├── chat-server/             Endpoint inicial para el servidor de chat
+├── chat-server/             WebSocket, presencia, Pub/Sub y publicación de eventos
 ├── ms-usuarios/             Registro y consulta de usuarios
 ├── ms-salas/                Creación, listado y unión a salas
 ├── ms-historial/            Consumo de eventos e historial paginado en memoria
 ├── worker-notificaciones/   Consumo RabbitMQ, reintentos, DLQ y Telegram opcional
 ├── sistema-externo/         Receptor de webhooks deduplicados por eventId
-├── web-client/              Cliente web pendiente; responsable: Sergio
+├── web-client/              Cliente web adaptable para registro, salas y chat
 ├── docker/                  Configuración de HAProxy y Dockerfile común
 ├── docker-compose.yml       Topología de servicios e infraestructura
 └── go.work                  Workspace local para los módulos Go
@@ -71,7 +73,7 @@ Cada servicio tiene su propio módulo Go. Los servicios de negocio siguen capas 
 
 3. Abrir:
 
-   - API de entrada: <http://localhost:8080> (puerto configurable con `HTTP_PORT` en `.env`; por defecto `8080`)
+   - Aplicación web y API de entrada: <http://localhost:8080> (puerto configurable con `HTTP_PORT` en `.env`; por defecto `8080`)
    - Estadísticas de HAProxy: <http://localhost:8404/stats> (puerto configurable con `HAPROXY_STATS_PORT` en `.env`; por defecto `8404`)
    - RabbitMQ Management: <http://localhost:15672> (`unichat` / `unichat`)
 
@@ -89,7 +91,7 @@ go test ./...
 go run .
 ```
 
-En ejecución local, configure `PORT` si el puerto `8080` está ocupado. Para llamar los servicios a través del gateway sin Docker, configure las variables `USERS_URLS`, `ROOMS_URLS`, `HISTORY_URLS` y `CHAT_URLS` con las direcciones accesibles.
+En ejecución local, configure `PORT` si el puerto `8080` está ocupado y `CONSUL_ADDR`/`CONSUL_SERVICE_ADDRESS` para registrar servicios y gateways. El chat usa `ROOMS_SERVICE_URL` para consultar la sala y necesita Redis y RabbitMQ disponibles; ejecutar solo `go run .` no levanta esas dependencias.
 
 ## Pruebas iniciales
 
@@ -107,36 +109,36 @@ $joinKey = [guid]::NewGuid().ToString()
 Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/salas/estudio/unirse -Headers @{ 'Idempotency-Key' = $joinKey } -ContentType 'application/json' -Body '{"username":"ana"}'
 ```
 
-Los POST de registro de usuario, creación de sala y unión a sala requieren `Idempotency-Key`. Genera una clave nueva por operación lógica y reutiliza la misma clave si reintentas exactamente la misma petición. Redis conserva la respuesta durante 24 horas y la comparte entre instancias; cambiar el cuerpo o la ruta manteniendo la clave devuelve `409 Conflict`, y un reintento mientras la primera petición sigue en curso también recibe `409` con `Retry-After`. Si Redis no está disponible, el servicio responde `503` sin ejecutar el POST. El registro usa Redis DB 1 y AOF en el volumen `redis_data`; el servicio externo continúa deduplicando sus webhooks mediante `eventId`.
+Los POST de registro de usuario, creación de sala y unión a sala requieren `Idempotency-Key`. Genera una clave nueva por operación lógica y reutiliza la misma clave si reintentas exactamente la misma petición. Redis conserva la respuesta durante 24 horas y la comparte entre instancias; cambiar el cuerpo o la ruta manteniendo la clave devuelve `409 Conflict`, y un reintento mientras la primera petición sigue en curso también recibe `409` con `Retry-After`. Si Redis no está disponible, el servicio responde `503` sin ejecutar el POST. Los usuarios viven en Redis DB 0; el middleware HTTP de idempotencia usa DB 1. Redis mantiene AOF en el volumen `redis_data`; el servicio externo continúa deduplicando sus webhooks mediante `eventId`.
 
-Para verificar automáticamente el gateway y los POST idempotentes, ejecuta desde PowerShell con Compose actualizado:
+Para verificar automáticamente registro compartido entre solicitudes, salas, notificaciones, WebSocket, reintentos idempotentes y llegada del mensaje al historial, ejecuta desde PowerShell con Compose actualizado:
 
 ```powershell
 .\docker\smoke-test.ps1
 ```
 
-El script crea un usuario y una sala con nombres aleatorios, los une y repite cada POST con la misma clave para comprobar que la respuesta se reproduce. No envía mensajes de chat; ese flujo depende del WebSocket pendiente. Los datos de prueba quedan en los servicios en memoria hasta que estos se reinicien.
+El script crea usuarios y una sala de prueba con nombres aleatorios, conecta dos clientes WebSocket, reenvía el mismo `clientMessageId` y comprueba la entrega entre conexiones y un único registro en historial. Los nombres de prueba quedan registrados en Redis; las salas e historial de prueba quedan en memoria hasta que reinicien esos servicios.
 
 Validación realizada en un Compose aislado: construcción de los servicios, health del gateway a través de HAProxy, registro, creación/listado/unión a sala y replay idempotente de los tres POST. Se usaron `HTTP_PORT=18081` y `HAPROXY_STATS_PORT=18404`; al finalizar se retiraron sus contenedores, red y volumen, sin reiniciar el Compose de desarrollo.
 
 ## Estado de implementación
 
-Última verificación local: el Compose de desarrollo reportó 14 contenedores activos y `GET /health` respondió `UP` desde `api-gateway-2`. La prueba aislada descrita arriba pasó y se limpió sin detener ni modificar ese Compose.
+La aplicación tiene un cliente web funcional servido por HAProxy; registro, creación/listado/unión a salas, preferencia de notificaciones, chat WebSocket, presencia/escritura e historial paginado están conectados a los endpoints actuales. El gateway obtiene instancias saludables de Consul; HAProxy continúa haciendo el balanceo de entrada entre dos gateways.
 
-Sergio completó el consumo de `q.historial`, el historial paginado, el consumo de `q.notificaciones` con ack/reintentos/DLQ y el webhook deduplicado por `eventId`. Pendiente: probar Telegram con credenciales reales; sus secretos se configuran solo en `.env`.
+El servidor de chat publica eventos JSON persistentes en el exchange durable `chat.events`, confirma su publicación en RabbitMQ y reenvía los mensajes por Redis Pub/Sub. Los `clientMessageId` se guardan en Redis por 24 horas y reutilizan el mismo `eventId`; una repetición de un mensaje ya publicado no vuelve a publicarlo ni a difundirlo. La reserva pendiente se conserva para poder reintentar si RabbitMQ rechaza la publicación inicial.
 
-También están pendientes el WebSocket y la publicación de eventos `chat.events` desde `chat-server` (Cristian), y exponer la preferencia `notificationsActive` en las operaciones de salas (Jonatan). El cliente web se asigna a Sergio, quien terminó sus tres componentes backend y reportó solo la prueba externa de Telegram pendiente. Su interfaz debe permitir registro, crear/listar/unirse a salas, activar notificaciones cuando el contrato esté listo, conversar y consultar el historial paginado; debe ser sencilla, atractiva, cómoda y adaptable a móvil. Se implementará en `web-client/`; el flujo de chat completo depende de la entrega de Cristian.
+El registro de usuarios está compartido por ambas instancias mediante Redis DB 0 (con `SET NX` para evitar duplicados) y el middleware de idempotencia usa DB 1. Redis mantiene AOF en el volumen `redis_data`. Las salas, el historial y los eventos recibidos por `sistema-externo` siguen en memoria y se pierden al reiniciar sus respectivos servicios. Telegram requiere credenciales de bot y grupo configuradas solo en `.env`.
 
-Los usuarios, salas, historial y eventos de sistema-externo continúan almacenándose en memoria y se pierden al reiniciar sus servicios; la idempotencia conserva resultados de reintento, no reemplaza la persistencia de negocio.
+El Compose completo define 16 contenedores. La prueba automatizada `docker/smoke-test.ps1` recorre registro, creación y unión, abre dos WebSockets, manda dos veces el mismo mensaje y verifica el cruce entre instancias y la deduplicación del historial. Se ejecutó contra un proyecto Compose aislado con puertos propios: pasó el registro compartido entre ambas réplicas de usuarios, WebSocket, idempotencia, historial y entrega del webhook; también se comprobó el cliente web en navegador. El stack aislado se retiró al terminar y el Compose de desarrollo permaneció intacto. Telegram quedó desactivado porque no se configuraron credenciales reales.
 
 Las credenciales de RabbitMQ del Compose son solo para desarrollo local. No guardes tokens reales en el repositorio; `.env` está ignorado por Git.
 
 ## Siguientes pasos del equipo
 
-1. **Cristian — `chat-server/`:** completar el WebSocket y publicar un evento persistente en `chat.events` por mensaje aceptado. Acordar con Jonatan el nombre y valor de la bandera de notificación; el `eventId` debe mantenerse estable ante reintentos de publicación. Historial y notificaciones dependen de este contrato.
-2. **Jonatan — `ms-salas/`:** exponer `notificationsActive` al crear/actualizar y consultar salas, con valor predeterminado explícito. Confirmar con Cristian el campo que leerá el servidor de chat.
-3. **Sergio — `web-client/`:** implementar registro, salas, chat y consulta del historial paginado contra las rutas reales; agregar la preferencia de notificación cuando Jonatan entregue su contrato. Probar Telegram con credenciales configuradas localmente, nunca en Git o el chat grupal.
-4. **Rhony — `docker/`, `docker-compose.yml` y `api-gateway/`:** mantener Compose y el balanceo de entrada; después de estabilizar el contrato del chat, cerrar la brecha pendiente de Consul: hoy el gateway todavía usa listas estáticas de upstreams, aunque el diseño acordado contempla Consul después de HAProxy y los dos gateways.
-5. **Equipo:** integrar por contrato y validar el flujo completo desde el cliente: mensaje aceptado → WebSocket → `chat.events` → historial y notificación/webhook. Repetir pruebas tras reiniciar servicios para dejar claro qué estado se pierde por estar en memoria.
+1. **Rhony — `docker/`, `docker-compose.yml`, `api-gateway/`:** ejecutar el Compose y el smoke test en un proyecto aislado, revisar HAProxy → dos gateways → Consul, y coordinar cambios de integración.
+2. **Cristian — `chat-server/`:** revisar el WebSocket, Redis Pub/Sub, presencia y la publicación confirmada en RabbitMQ; validar idempotencia y reconexión entre instancias.
+3. **Jonatan — `ms-usuarios/`, `ms-salas/`:** revisar el repositorio compartido de usuarios en Redis y el contrato `notificationsActive`; considerar persistencia de salas si el criterio de evaluación requiere conservarlas tras reinicios.
+4. **Sergio — `ms-historial/`, `worker-notificaciones/`, `sistema-externo/`, `web-client/`:** revisar el cliente web integrado y cerrar la prueba de Telegram con credenciales locales. El cliente es un prototipo funcional que puede pulirse visualmente.
+5. **Equipo:** ejecutar la prueba end-to-end y corregir cualquier desajuste entre ramas. Acordar una estrategia de persistencia para salas, historial y webhook antes de afirmar tolerancia a reinicios.
 
-La moderación automática con Gemini u otro proveedor no está implementada. Antes de enviar contenido de usuarios a un tercero, acordar privacidad/consentimiento, proveedor y secreto local, política ante falsos positivos y comportamiento si el proveedor no responde. Si se aprueba, evaluar el mensaje en `chat-server` antes de difundirlo o publicarlo; moderar en el worker de notificaciones sería demasiado tarde porque ya habría llegado al historial y a otros consumidores.
+La moderación automática con Gemini u otro proveedor no está implementada. Antes de enviar mensajes de usuarios a un tercero, el equipo debe acordar privacidad/consentimiento, proveedor y secreto local, falsos positivos y comportamiento ante fallos. Si se aprueba, la revisión debe ocurrir en `chat-server` antes de difundir o publicar el evento; el worker sería demasiado tarde.

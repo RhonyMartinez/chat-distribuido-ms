@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111827">
+  <title>UniChat — conversaciones que conectan</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <section class="welcome" id="welcome">
+      <div class="welcome-card">
+        <div class="brand-mark" aria-hidden="true">u</div>
+        <p class="eyebrow">CHAT DISTRIBUIDO · EN TIEMPO REAL</p>
+        <h1>Las buenas ideas<br>empiezan <span>conversando.</span></h1>
+        <p class="welcome-copy">Entra a una sala o crea una nueva. Tu equipo, sus mensajes y el historial, en un solo lugar.</p>
+        <form id="login-form" class="login-form">
+          <label for="username">¿Cómo te llamas?</label>
+          <div class="input-with-icon">
+            <span aria-hidden="true">@</span>
+            <input id="username" name="username" autocomplete="nickname" maxlength="64" placeholder="Tu nombre de usuario" required>
+          </div>
+          <button class="button button-primary button-wide" type="submit">Entrar al chat <span aria-hidden="true">→</span></button>
+          <p class="form-error" id="login-error" role="alert"></p>
+        </form>
+        <p class="privacy-note">Demo académica: no se solicita contraseña.</p>
+      </div>
+      <div class="welcome-decoration decoration-one"></div>
+      <div class="welcome-decoration decoration-two"></div>
+    </section>
+
+    <section class="workspace hidden" id="workspace">
+      <aside class="sidebar">
+        <header class="sidebar-header">
+          <a class="brand" href="/" aria-label="UniChat inicio"><span class="brand-mark small">u</span><span>uni<span class="brand-light">chat</span></span></a>
+          <button class="icon-button mobile-close" id="close-sidebar" aria-label="Cerrar salas">×</button>
+        </header>
+        <div class="profile">
+          <div class="avatar" id="profile-avatar">U</div>
+          <div class="profile-info"><strong id="profile-name">Usuario</strong><span><i class="online-dot"></i> En línea</span></div>
+          <button class="icon-button" id="logout" title="Cambiar usuario" aria-label="Cambiar usuario">↪</button>
+        </div>
+        <div class="section-heading"><span>SALAS</span><button id="new-room-toggle" class="icon-button add-room" title="Crear sala" aria-label="Crear sala">+</button></div>
+        <form class="new-room-form hidden" id="new-room-form">
+          <label for="room-name">Nombre de la sala</label>
+          <input id="room-name" maxlength="80" placeholder="ej. equipo-diseno" required>
+          <label class="check-row"><input id="room-notifications" type="checkbox"><span>Activar notificaciones</span></label>
+          <button class="button button-primary button-small" type="submit">Crear sala</button>
+          <p class="form-error" id="room-error" role="alert"></p>
+        </form>
+        <nav class="room-list" id="room-list" aria-label="Salas disponibles"></nav>
+        <div class="sidebar-footer"><span class="status-pulse"></span> Sistema conectado</div>
+      </aside>
+
+      <section class="chat-panel">
+        <header class="chat-header">
+          <button class="icon-button menu-button" id="open-sidebar" aria-label="Abrir salas">☰</button>
+          <div class="room-heading">
+            <div class="room-icon">#</div>
+            <div><h2 id="active-room-name">Selecciona una sala</h2><p id="room-subtitle">Tus conversaciones aparecerán aquí</p></div>
+          </div>
+          <div class="connection-state" id="connection-state"><span></span><b>Sin sala</b></div>
+        </header>
+
+        <div class="empty-state" id="empty-state">
+          <div class="empty-illustration"><span class="bubble bubble-a"></span><span class="bubble bubble-b"></span><span class="bubble bubble-c">✦</span></div>
+          <h2>Un espacio para conversar.</h2>
+          <p>Selecciona una sala existente o crea una nueva para empezar.</p>
+        </div>
+
+        <section class="conversation hidden" id="conversation" aria-label="Conversación">
+          <div class="message-list" id="message-list" aria-live="polite"></div>
+          <div class="typing-indicator" id="typing-indicator" aria-live="polite"></div>
+          <form class="composer" id="message-form">
+            <textarea id="message-input" rows="1" maxlength="2000" placeholder="Escribe un mensaje…  (Enter para enviar)" aria-label="Escribe un mensaje"></textarea>
+            <div class="composer-footer"><span>Respeta a tu comunidad ✨</span><button class="send-button" type="submit" aria-label="Enviar mensaje">↑</button></div>
+          </form>
+        </section>
+      </section>
+
+      <aside class="details-panel" id="details-panel">
+        <div class="details-top"><span class="eyebrow">SALA ACTUAL</span><div class="room-icon large">#</div><h2 id="details-room-name">Aún sin sala</h2><p id="details-room-description">Elige una sala para ver sus detalles y mensajes.</p></div>
+        <div class="detail-divider"></div>
+        <section class="detail-section">
+          <div class="detail-title"><h3>Notificaciones</h3><span class="detail-badge">OPCIONAL</span></div>
+          <p>Permite que esta sala active las notificaciones conectadas al sistema.</p>
+          <label class="switch-row"><span id="notification-label">Desactivadas</span><input id="notification-toggle" type="checkbox" disabled><span class="switch"></span></label>
+        </section>
+        <div class="detail-divider"></div>
+        <section class="detail-section">
+          <div class="detail-title"><h3>Integrantes</h3><span class="member-count" id="member-count">0</span></div>
+          <div class="member-list" id="member-list"></div>
+        </section>
+        <div class="details-footer"><span class="footer-mark">u</span><span>UniChat <small>proyecto académico</small></span></div>
+      </aside>
+    </section>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </main>
+</body>
+</html>

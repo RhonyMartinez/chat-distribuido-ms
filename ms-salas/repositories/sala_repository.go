@@ -51,3 +51,22 @@ func (r *MemoryRoomRepository) Join(roomID, username string) (entities.Room, boo
 	r.rooms[roomID] = room
 	return room, true
 }
+
+func (r *MemoryRoomRepository) Get(roomID string) (entities.Room, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	room, exists := r.rooms[roomID]
+	return room, exists
+}
+
+func (r *MemoryRoomRepository) SetNotificationsActive(roomID string, active bool) (entities.Room, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	room, exists := r.rooms[roomID]
+	if !exists {
+		return entities.Room{}, false
+	}
+	room.NotificationsActive = active
+	r.rooms[roomID] = room
+	return room, true
+}

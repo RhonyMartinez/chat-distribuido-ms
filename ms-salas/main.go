@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"unichat/ms-salas/config"
+	"unichat/ms-salas/consul"
 	"unichat/ms-salas/controllers"
 	"unichat/ms-salas/idempotency"
 	"unichat/ms-salas/repositories"
@@ -33,6 +34,9 @@ func main() {
 	controller.RegisterRoutes(router, idempotency.Middleware(idempotencyStore))
 
 	port := config.Env("PORT", "8080")
+	if err := consul.RegistrarDesdeEntorno(context.Background(), "ms-salas", "ms-salas"); err != nil {
+		log.Fatalf("no fue posible registrar ms-salas en Consul: %v", err)
+	}
 	log.Printf("ms-salas escuchando en :%s", port)
 	if err := router.Run(":" + port); err != nil {
 		log.Fatalf("no fue posible iniciar ms-salas: %v", err)

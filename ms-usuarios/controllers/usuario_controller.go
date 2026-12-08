@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -41,7 +42,12 @@ func (h *UserController) Register(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "username is required"})
 		return
 	}
-	user, created := h.service.Register(request.Username)
+	user, created, err := h.service.Register(c.Request.Context(), request.Username)
+	if err != nil {
+		log.Printf("user registration failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user service unavailable"})
+		return
+	}
 	if !created {
 		c.JSON(http.StatusConflict, gin.H{"error": "username already exists"})
 		return
@@ -50,7 +56,12 @@ func (h *UserController) Register(c *gin.Context) {
 }
 
 func (h *UserController) Find(c *gin.Context) {
-	user, found := h.service.Find(c.Param("nombre"))
+	user, found, err := h.service.Find(c.Request.Context(), c.Param("nombre"))
+	if err != nil {
+		log.Printf("user lookup failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user service unavailable"})
+		return
+	}
 	if !found {
 		c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
 		return
