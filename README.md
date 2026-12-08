@@ -119,8 +119,6 @@ Para verificar automáticamente registro compartido entre solicitudes, salas, no
 
 El script crea usuarios y una sala de prueba con nombres aleatorios, conecta dos clientes WebSocket, reenvía el mismo `clientMessageId` y comprueba la entrega entre conexiones y un único registro en historial. Los nombres de prueba quedan registrados en Redis; las salas e historial de prueba quedan en memoria hasta que reinicien esos servicios.
 
-Validación realizada en un Compose aislado: construcción de los servicios, health del gateway a través de HAProxy, registro, creación/listado/unión a sala y replay idempotente de los tres POST. Se usaron `HTTP_PORT=18081` y `HAPROXY_STATS_PORT=18404`; al finalizar se retiraron sus contenedores, red y volumen, sin reiniciar el Compose de desarrollo.
-
 ## Estado de implementación
 
 La aplicación tiene un cliente web funcional servido por HAProxy; registro, creación/listado/unión a salas, preferencia de notificaciones, chat WebSocket, presencia/escritura e historial paginado están conectados a los endpoints actuales. El gateway obtiene instancias saludables de Consul; HAProxy continúa haciendo el balanceo de entrada entre dos gateways.
@@ -129,16 +127,28 @@ El servidor de chat publica eventos JSON persistentes en el exchange durable `ch
 
 El registro de usuarios está compartido por ambas instancias mediante Redis DB 0 (con `SET NX` para evitar duplicados) y el middleware de idempotencia usa DB 1. Redis mantiene AOF en el volumen `redis_data`. Las salas, el historial y los eventos recibidos por `sistema-externo` siguen en memoria y se pierden al reiniciar sus respectivos servicios. Telegram requiere credenciales de bot y grupo configuradas solo en `.env`.
 
-El Compose completo define 16 contenedores. La prueba automatizada `docker/smoke-test.ps1` recorre registro, creación y unión, abre dos WebSockets, manda dos veces el mismo mensaje y verifica el cruce entre instancias y la deduplicación del historial. Se ejecutó contra un proyecto Compose aislado con puertos propios: pasó el registro compartido entre ambas réplicas de usuarios, WebSocket, idempotencia, historial y entrega del webhook; también se comprobó el cliente web en navegador. El stack aislado se retiró al terminar y el Compose de desarrollo permaneció intacto. Telegram quedó desactivado porque no se configuraron credenciales reales.
+El Compose completo define 16 contenedores. La prueba automatizada `docker/smoke-test.ps1` recorre registro, creación y unión, abre dos WebSockets, reenvía el mismo `clientMessageId` y verifica la entrega y deduplicación en historial. Se ejecutó contra un proyecto Compose aislado con puertos propios: pasaron el registro compartido entre ambas réplicas, WebSocket, idempotencia, historial y entrega del webhook; también se probó registro/creación/envío desde navegador. El stack de prueba se retiró y el Compose de desarrollo quedó intacto. Esto valida el flujo entre dos conexiones, pero todavía no reemplaza la prueba de detener una instancia específica durante una sesión.
 
 Las credenciales de RabbitMQ del Compose son solo para desarrollo local. No guardes tokens reales en el repositorio; `.env` está ignorado por Git.
 
 ## Siguientes pasos del equipo
 
-1. **Rhony — `docker/`, `docker-compose.yml`, `api-gateway/`:** ejecutar el Compose y el smoke test en un proyecto aislado, revisar HAProxy → dos gateways → Consul, y coordinar cambios de integración.
-2. **Cristian — `chat-server/`:** revisar el WebSocket, Redis Pub/Sub, presencia y la publicación confirmada en RabbitMQ; validar idempotencia y reconexión entre instancias.
+1. **Rhony — `docker/`, `docker-compose.yml`, `api-gateway/`:** mantener la demo HAProxy → dos gateways → Consul y coordinar cambios transversales. La prueba aislada descrita arriba ya pasó.
+2. **Cristian — `chat-server/`:** revisar la implementación WebSocket/RabbitMQ integrada y ejecutar la prueba pendiente de detener una instancia mientras hay clientes conectados; confirmar su salida de Consul, la reconexión y la entrega posterior.
 3. **Jonatan — `ms-usuarios/`, `ms-salas/`:** revisar el repositorio compartido de usuarios en Redis y el contrato `notificationsActive`; considerar persistencia de salas si el criterio de evaluación requiere conservarlas tras reinicios.
 4. **Sergio — `ms-historial/`, `worker-notificaciones/`, `sistema-externo/`, `web-client/`:** revisar el cliente web integrado y cerrar la prueba de Telegram con credenciales locales. El cliente es un prototipo funcional que puede pulirse visualmente.
-5. **Equipo:** ejecutar la prueba end-to-end y corregir cualquier desajuste entre ramas. Acordar una estrategia de persistencia para salas, historial y webhook antes de afirmar tolerancia a reinicios.
+5. **Equipo:** coordinar cualquier ajuste de contrato entre ramas; publicación de eventos y entrega a historial/webhook ya se comprobaron en el smoke test. Acordar una estrategia de persistencia para salas, historial y webhook antes de afirmar tolerancia a reinicios.
+
+Para ensayar la caída sin tocar el Compose de desarrollo, crea un proyecto aislado con puertos propios:
+
+```powershell
+$env:HTTP_PORT = "18081"
+$env:HAPROXY_STATS_PORT = "18404"
+$env:CONSUL_PORT = "18500"
+$env:RABBITMQ_MANAGEMENT_PORT = "18672"
+docker compose -p unichat-reconnect up --build -d
+```
+
+Abre <http://localhost:18081>, conecta una sala y detén solo una instancia con `docker compose -p unichat-reconnect stop chat-server-1`. Comprueba si la conexión se marca desconectada y espera a que Consul la quite de las instancias sanas (`http://localhost:18500/v1/health/service/chat-server?passing`). Envía un mensaje nuevo; si el WebSocket se cerró, vuelve a seleccionar la sala y confirma el estado “En vivo”. Repite con las otras instancias si la conexión activa no estaba en la detenida. Reinicia el servicio con `docker compose -p unichat-reconnect start chat-server-1`. Al acabar, limpia únicamente ese stack con `docker compose -p unichat-reconnect down -v`.
 
 La moderación automática con Gemini u otro proveedor no está implementada. Antes de enviar mensajes de usuarios a un tercero, el equipo debe acordar privacidad/consentimiento, proveedor y secreto local, falsos positivos y comportamiento ante fallos. Si se aprueba, la revisión debe ocurrir en `chat-server` antes de difundir o publicar el evento; el worker sería demasiado tarde.

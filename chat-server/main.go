@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	instanceID := env("INSTANCE_ID", "chat-server")
+	instanceID := services.InstanceID()
 	redisOptions, err := redis.ParseURL(env("REDIS_URL", "redis://localhost:6379"))
 	if err != nil {
 		log.Fatalf("REDIS_URL inválida: %v", err)
@@ -63,10 +63,7 @@ func main() {
 	if err := consul.RegistrarDesdeEntorno(context.Background(), "chat-server", instanceID); err != nil {
 		log.Fatalf("no fue posible registrar chat-server en Consul: %v", err)
 	}
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8080"
-	}
+	port := services.Port()
 	log.Printf("chat-server escuchando en :%s", port)
 	if err := router.Run(":" + port); err != nil {
 		log.Fatalf("no fue posible iniciar chat-server: %v", err)

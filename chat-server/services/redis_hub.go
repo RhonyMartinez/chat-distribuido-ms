@@ -9,6 +9,11 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+const (
+	PresenceTTL = 30 * time.Second
+	TypingTTL   = 3 * time.Second
+)
+
 type RedisHub struct {
 	client *redis.Client
 }
@@ -29,7 +34,7 @@ func (h *RedisHub) Publish(ctx context.Context, room string, payload []byte) err
 }
 
 func (h *RedisHub) MarkOnline(ctx context.Context, username, instanceID string) error {
-	if err := h.client.Set(ctx, presenceKey(username), instanceID, 30*time.Second).Err(); err != nil {
+	if err := h.client.Set(ctx, presenceKey(username), instanceID, PresenceTTL).Err(); err != nil {
 		return fmt.Errorf("refresh user presence: %w", err)
 	}
 	return nil
@@ -64,7 +69,7 @@ func (h *RedisHub) OnlineMembers(ctx context.Context, members []string) ([]strin
 }
 
 func (h *RedisHub) PublishTyping(ctx context.Context, room, username string) error {
-	if err := h.client.Set(ctx, typingKey(room, username), "1", 3*time.Second).Err(); err != nil {
+	if err := h.client.Set(ctx, typingKey(room, username), "1", TypingTTL).Err(); err != nil {
 		return fmt.Errorf("refresh typing state: %w", err)
 	}
 	payload, err := json.Marshal(map[string]string{"type": "typing", "sala": room, "usuario": username})

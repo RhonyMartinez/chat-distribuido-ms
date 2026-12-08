@@ -12,7 +12,7 @@ El flujo base está integrado: la web usa HTTP y WebSocket; `chat-server` distri
 | --- | --- | --- |
 | **Rhony** | `api-gateway/`, `docker/`, `docker-compose.yml`, `go.work`, `README.md`, `.env.example` | HAProxy, dos gateways, discovery/balanceo Consul, Compose y pruebas de integración. Coordina cambios transversales. |
 | **Jonatan** | `ms-usuarios/`, `ms-salas/` | Registro/consulta; salas, miembros y preferencia `notificationsActive`. Revisar el almacenamiento compartido de usuarios en Redis añadido para consistencia entre réplicas. |
-| **Cristian** | `chat-server/` | WebSocket, Redis Pub/Sub, presencia/typing, idempotencia por `clientMessageId` y eventos persistentes RabbitMQ. Revisar la integración y los casos de reintento. |
+| **Cristian** | `chat-server/` | Revisar el WebSocket integrado, Redis Pub/Sub, presencia/typing e idempotencia; ejecutar la prueba pendiente de caída de instancia y reconexión. La publicación RabbitMQ ya está integrada y coordinada con historial/webhooks. |
 | **Sergio** | `ms-historial/`, `worker-notificaciones/`, `sistema-externo/`, `web-client/` | Historial, Telegram/webhook, reintentos/DLQ y revisión del cliente web funcional integrado por Rhony. Cerrar la prueba de Telegram con credenciales locales. |
 
 Cada persona puede organizar internamente su módulo con el patrón `controllers → services → repositories`, y los tipos de red en `dto`. No creen imports de paquetes Go entre servicios: cada módulo se compila y ejecuta por separado. Consul comunica instancias por su nombre de servicio; el gateway evita upstreams estáticos.
@@ -25,6 +25,14 @@ Cada persona puede organizar internamente su módulo con el patrón `controllers
 - El evento de `chat.events` es JSON: `eventId`, `sala`, `usuario`, `mensaje`, `fecha` y `notificar`. La entrega es persistente; `eventId` se mantiene ante reintentos y se usa para deduplicar en historial/sistema externo. `notificar` proviene de `notificationsActive` de la sala.
 - Redis DB 0 comparte usuarios y datos efímeros del chat; Redis DB 1 guarda respuestas de idempotencia HTTP. Redis usa AOF en Compose. Salas, historial y eventos de `sistema-externo` siguen en memoria y se pierden al reiniciar esos servicios.
 - En WebSocket, el cliente envía `{"type":"message","message":"...","clientMessageId":"uuid"}`. Debe conservar el mismo `clientMessageId` si reintenta el mismo envío; la clave no se debe reutilizar con contenido distinto.
+
+## Integración reciente de `chat-server`
+
+La fuente de verdad integrada es `controllers/chat_controller.go` + `services/chat_service.go` + `services/redis_hub.go` + `services/rabbitmq_publisher.go`. El handler valida que el usuario pertenezca a la sala, usa el contrato WebSocket `type`/`message`/`clientMessageId`, confirma la publicación durable en `chat.events` y difunde a través de Redis. `services.InstanceID()` y `services.Port()` centralizan la identidad/puerto y los TTL de presencia/escritura son constantes compartidas del hub.
+
+Al sincronizar la rama de Cristian aparecieron otra implementación WebSocket y otro cliente Redis (`tipo`/`mensaje`, `ChatHub`/`RedisBroker`). No se dejaron como segundo flujo activo: no publicaban el mensaje a RabbitMQ, no aplicaban el mismo control de membresía/idempotencia y su contrato no coincidía con el cliente web. Mantener ambas rutas habría hecho ambiguo qué servicio es el válido. Si se propone cambiar el contrato, se acuerda primero con Sergio y Rhony y se actualizan juntos cliente, servidor, historial y worker.
+
+**Estado tras la integración:** publicación RabbitMQ y coordinación con historial/webhook están hechas y verificadas por el smoke test. La prueba pendiente de Cristian es detener una instancia con una sesión WebSocket activa, comprobar el estado de Consul y validar reconexión/failover. La web muestra desconexión y permite reconectar al volver a seleccionar la sala; no se afirma reconexión automática.
 
 ## Flujo de trabajo
 
@@ -56,8 +64,8 @@ Consultar los pasos de ejecución y la prueba end-to-end en [`README.md`](./READ
 
 ## Pendientes de integración
 
-1. Levantar Compose en un proyecto aislado y comprobar HAProxy → dos gateways → Consul, el cliente web, el flujo WebSocket → RabbitMQ → historial y el worker de notificaciones.
-2. Revisar el smoke test y ajustar cualquier contrato discrepante entre ramas; los módulos Go ya tienen pruebas unitarias que deben pasar con `go test ./...`.
-3. Probar Telegram con un bot/grupo de prueba usando secretos locales en `.env`; nunca compartir el token en el repositorio ni en el chat grupal.
-4. Acordar si la rúbrica requiere persistencia de salas e historial tras reinicios. No describir servicios en memoria como altamente disponibles.
+1. **Cristian:** hacer y reportar la prueba real de detener una réplica de chat con una conexión activa, esperar la baja de salud en Consul, verificar el failover de mensajes y reabrir el WebSocket.
+2. **Rhony:** repetir `.\docker\smoke-test.ps1` si se modifica gateway, HAProxy, Compose o contratos; hacerlo en un proyecto y puertos aislados para no parar el stack del equipo.
+3. **Sergio:** probar Telegram con un bot/grupo de prueba y secretos locales en `.env`; confirmar que historial y webhook reciben el mismo `eventId`. No compartir el token en el repositorio ni en el chat grupal.
+4. **Jonatan/equipo:** acordar si la rúbrica exige persistencia de salas e historial tras reinicios. No describir servicios en memoria como altamente disponibles.
 5. Antes de integrar Gemini u otro moderador externo, acordar privacidad, falsos positivos y política ante fallos; la moderación debe preceder a RabbitMQ y al broadcast WebSocket.
