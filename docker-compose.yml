@@ -170,6 +170,9 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       EXTERNAL_WEBHOOK_URL: ${EXTERNAL_WEBHOOK_URL:-http://sistema-externo:8080/webhook}
+      WEBHOOK_MAX_INTENTOS: ${WEBHOOK_MAX_INTENTOS:-4}
+      WEBHOOK_BACKOFF_MS: ${WEBHOOK_BACKOFF_MS:-1000}
+      WEBHOOK_TIMEOUT_MS: ${WEBHOOK_TIMEOUT_MS:-5000}
     depends_on:
       rabbitmq:
         condition: service_healthy

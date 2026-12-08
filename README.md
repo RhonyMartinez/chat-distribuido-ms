@@ -5,7 +5,7 @@ Chat distribuido por salas construido como aplicaciones Go independientes. La to
 ## Arquitectura
 
 ```text
-Clientes HTTP/WebSocket
+Cliente web (pendiente) / clientes HTTP-WebSocket
         │
         ▼
 HAProxy :8080 ── estadísticas :8404
@@ -32,9 +32,10 @@ Cada servicio tiene su propio módulo Go. Los servicios de negocio siguen capas 
 ├── chat-server/             Endpoint inicial para el servidor de chat
 ├── ms-usuarios/             Registro y consulta de usuarios
 ├── ms-salas/                Creación, listado y unión a salas
-├── ms-historial/            Esqueleto del servicio de historial
-├── worker-notificaciones/   Esqueleto del worker de notificaciones
-├── sistema-externo/         Receptor inicial de webhooks idempotente
+├── ms-historial/            Consumo de eventos e historial paginado en memoria
+├── worker-notificaciones/   Consumo RabbitMQ, reintentos, DLQ y Telegram opcional
+├── sistema-externo/         Receptor de webhooks deduplicados por eventId
+├── web-client/              Cliente web pendiente; responsable: Sergio
 ├── docker/                  Configuración de HAProxy y Dockerfile común
 ├── docker-compose.yml       Topología de servicios e infraestructura
 └── go.work                  Workspace local para los módulos Go
@@ -54,11 +55,18 @@ Cada servicio tiene su propio módulo Go. Los servicios de negocio siguen capas 
    Copy-Item .env.example .env
    ```
 
-2. Validar y levantar la topología:
+2. Validar Compose y preparar las dependencias de mensajería:
 
    ```powershell
    docker compose config
-   docker compose up --build
+   docker compose up -d redis rabbitmq
+   docker compose ps
+   ```
+
+   Redis y RabbitMQ tienen healthchecks; los servicios dependientes esperan a que estén saludables. RabbitMQ puede tardar unos 30 segundos. Cuando ambos estén saludables, levanta el resto:
+
+   ```powershell
+   docker compose up --build -d
    ```
 
 3. Abrir:
@@ -68,6 +76,8 @@ Cada servicio tiene su propio módulo Go. Los servicios de negocio siguen capas 
    - RabbitMQ Management: <http://localhost:15672> (`unichat` / `unichat`)
 
 Detener los contenedores con `docker compose down`.
+
+El worker permite ajustar los reintentos del webhook desde `.env`: `WEBHOOK_MAX_INTENTOS` (4), `WEBHOOK_BACKOFF_MS` (1000) y `WEBHOOK_TIMEOUT_MS` (5000). Los valores se pasan al contenedor desde Compose.
 
 ## Ejecución de un módulo fuera de Docker
 
@@ -101,6 +111,10 @@ Los POST de registro de usuario, creación de sala y unión a sala requieren `Id
 
 ## Estado de implementación
 
-La topología y las rutas iniciales permiten comenzar el desarrollo, pero no representan todavía todos los criterios del parcial. Falta implementar WebSocket y Redis Pub/Sub/TTL; colas, consumo y reintentos RabbitMQ/DLQ; historial persistente y paginado; notificaciones Telegram; y persistencia propia por servicio. Los usuarios, salas y eventos del webhook continúan almacenándose en memoria y se pierden al reiniciar sus servicios; la idempotencia conserva resultados de reintento, no reemplaza la persistencia de negocio.
+Sergio completó el consumo de `q.historial`, el historial paginado, el consumo de `q.notificaciones` con ack/reintentos/DLQ y el webhook deduplicado por `eventId`. Pendiente: probar Telegram con credenciales reales; sus secretos se configuran solo en `.env`.
+
+También están pendientes el WebSocket y la publicación de eventos `chat.events` desde `chat-server` (Cristian), y exponer la preferencia `notificationsActive` en las operaciones de salas (Jonatan). El cliente web se asigna a Sergio, quien terminó sus tres componentes backend y reportó solo la prueba externa de Telegram pendiente. Su interfaz debe permitir registro, crear/listar/unirse a salas, activar notificaciones cuando el contrato esté listo, conversar y consultar el historial paginado; debe ser sencilla, atractiva, cómoda y adaptable a móvil. Se implementará en `web-client/`; el flujo de chat completo depende de la entrega de Cristian.
+
+Los usuarios, salas, historial y eventos de sistema-externo continúan almacenándose en memoria y se pierden al reiniciar sus servicios; la idempotencia conserva resultados de reintento, no reemplaza la persistencia de negocio.
 
 Las credenciales de RabbitMQ del Compose son solo para desarrollo local. No guardes tokens reales en el repositorio; `.env` está ignorado por Git.
