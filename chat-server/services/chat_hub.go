@@ -59,3 +59,10 @@ func (h *ChatHub) Broadcast(sala string, payload []byte) {
 		_ = cliente.Conn.WriteMessage(websocket.TextMessage, payload)
 	}
 }
+
+// BroadcastPayload permite usar el mismo callback para Pub/Sub de Redis.
+func (h *ChatHub) BroadcastPayload(sala string) func([]byte) {
+	return func(payload []byte) {
+		h.Broadcast(sala, payload)
+	}
+}
