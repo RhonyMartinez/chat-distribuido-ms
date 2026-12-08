@@ -72,7 +72,7 @@ Cada servicio tiene su propio módulo Go. Los servicios de negocio siguen capas 
 3. Abrir:
 
    - API de entrada: <http://localhost:8080> (puerto configurable con `HTTP_PORT` en `.env`; por defecto `8080`)
-   - Estadísticas de HAProxy: <http://localhost:8404/stats>
+   - Estadísticas de HAProxy: <http://localhost:8404/stats> (puerto configurable con `HAPROXY_STATS_PORT` en `.env`; por defecto `8404`)
    - RabbitMQ Management: <http://localhost:15672> (`unichat` / `unichat`)
 
 Detener los contenedores con `docker compose down`.
@@ -109,7 +109,19 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/salas/estudio/unir
 
 Los POST de registro de usuario, creación de sala y unión a sala requieren `Idempotency-Key`. Genera una clave nueva por operación lógica y reutiliza la misma clave si reintentas exactamente la misma petición. Redis conserva la respuesta durante 24 horas y la comparte entre instancias; cambiar el cuerpo o la ruta manteniendo la clave devuelve `409 Conflict`, y un reintento mientras la primera petición sigue en curso también recibe `409` con `Retry-After`. Si Redis no está disponible, el servicio responde `503` sin ejecutar el POST. El registro usa Redis DB 1 y AOF en el volumen `redis_data`; el servicio externo continúa deduplicando sus webhooks mediante `eventId`.
 
+Para verificar automáticamente el gateway y los POST idempotentes, ejecuta desde PowerShell con Compose actualizado:
+
+```powershell
+.\docker\smoke-test.ps1
+```
+
+El script crea un usuario y una sala con nombres aleatorios, los une y repite cada POST con la misma clave para comprobar que la respuesta se reproduce. No envía mensajes de chat; ese flujo depende del WebSocket pendiente. Los datos de prueba quedan en los servicios en memoria hasta que estos se reinicien.
+
+Validación realizada en un Compose aislado: construcción de los servicios, health del gateway a través de HAProxy, registro, creación/listado/unión a sala y replay idempotente de los tres POST. Se usaron `HTTP_PORT=18081` y `HAPROXY_STATS_PORT=18404`; al finalizar se retiraron sus contenedores, red y volumen, sin reiniciar el Compose de desarrollo.
+
 ## Estado de implementación
+
+Última verificación local: el Compose de desarrollo reportó 14 contenedores activos y `GET /health` respondió `UP` desde `api-gateway-2`. La prueba aislada descrita arriba pasó y se limpió sin detener ni modificar ese Compose.
 
 Sergio completó el consumo de `q.historial`, el historial paginado, el consumo de `q.notificaciones` con ack/reintentos/DLQ y el webhook deduplicado por `eventId`. Pendiente: probar Telegram con credenciales reales; sus secretos se configuran solo en `.env`.
 
@@ -118,3 +130,13 @@ También están pendientes el WebSocket y la publicación de eventos `chat.event
 Los usuarios, salas, historial y eventos de sistema-externo continúan almacenándose en memoria y se pierden al reiniciar sus servicios; la idempotencia conserva resultados de reintento, no reemplaza la persistencia de negocio.
 
 Las credenciales de RabbitMQ del Compose son solo para desarrollo local. No guardes tokens reales en el repositorio; `.env` está ignorado por Git.
+
+## Siguientes pasos del equipo
+
+1. **Cristian — `chat-server/`:** completar el WebSocket y publicar un evento persistente en `chat.events` por mensaje aceptado. Acordar con Jonatan el nombre y valor de la bandera de notificación; el `eventId` debe mantenerse estable ante reintentos de publicación. Historial y notificaciones dependen de este contrato.
+2. **Jonatan — `ms-salas/`:** exponer `notificationsActive` al crear/actualizar y consultar salas, con valor predeterminado explícito. Confirmar con Cristian el campo que leerá el servidor de chat.
+3. **Sergio — `web-client/`:** implementar registro, salas, chat y consulta del historial paginado contra las rutas reales; agregar la preferencia de notificación cuando Jonatan entregue su contrato. Probar Telegram con credenciales configuradas localmente, nunca en Git o el chat grupal.
+4. **Rhony — `docker/`, `docker-compose.yml` y `api-gateway/`:** mantener Compose y el balanceo de entrada; después de estabilizar el contrato del chat, cerrar la brecha pendiente de Consul: hoy el gateway todavía usa listas estáticas de upstreams, aunque el diseño acordado contempla Consul después de HAProxy y los dos gateways.
+5. **Equipo:** integrar por contrato y validar el flujo completo desde el cliente: mensaje aceptado → WebSocket → `chat.events` → historial y notificación/webhook. Repetir pruebas tras reiniciar servicios para dejar claro qué estado se pierde por estar en memoria.
+
+La moderación automática con Gemini u otro proveedor no está implementada. Antes de enviar contenido de usuarios a un tercero, acordar privacidad/consentimiento, proveedor y secreto local, política ante falsos positivos y comportamiento si el proveedor no responde. Si se aprueba, evaluar el mensaje en `chat-server` antes de difundirlo o publicarlo; moderar en el worker de notificaciones sería demasiado tarde porque ya habría llegado al historial y a otros consumidores.

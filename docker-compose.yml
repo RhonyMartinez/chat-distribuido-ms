@@ -9,7 +9,7 @@ services:
     image: haproxy:2.9-alpine
     ports:
       - "${HTTP_PORT:-8080}:8080"
-      - "127.0.0.1:8404:8404"
+      - "127.0.0.1:${HAPROXY_STATS_PORT:-8404}:8404"
     volumes:
       - ./docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
     depends_on:
