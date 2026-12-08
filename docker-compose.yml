@@ -8,7 +8,7 @@ services:
   lb-externo:
     image: haproxy:2.9-alpine
     ports:
-      - "8080:8080"
+      - "${HTTP_PORT:-8080}:8080"
       - "127.0.0.1:8404:8404"
     volumes:
       - ./docker/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro

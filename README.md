@@ -63,7 +63,7 @@ Cada servicio tiene su propio módulo Go. Los servicios de negocio siguen capas 
 
 3. Abrir:
 
-   - API de entrada: <http://localhost:8080>
+   - API de entrada: <http://localhost:8080> (puerto configurable con `HTTP_PORT` en `.env`; por defecto `8080`)
    - Estadísticas de HAProxy: <http://localhost:8404/stats>
    - RabbitMQ Management: <http://localhost:15672> (`unichat` / `unichat`)
 
