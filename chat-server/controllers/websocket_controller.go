@@ -29,7 +29,7 @@ func nuevoEventID() string {
 	return hex.EncodeToString(bytes)
 }
 
-func WebSocket(hub *services.ChatHub) gin.HandlerFunc {
+func WebSocket(hub *services.ChatHub, broker *services.RedisBroker) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		usuario := strings.TrimSpace(c.Query("usuario"))
 		sala := strings.TrimSpace(c.Query("sala"))
@@ -44,7 +44,36 @@ func WebSocket(hub *services.ChatHub) gin.HandlerFunc {
 		}
 		cliente := &services.Cliente{Conn: conn, Sala: sala, Usuario: usuario}
 		hub.Registrar(cliente)
+		if hub.Contar(sala) == 1 {
+			if err := broker.Subscribe(sala, hub.BroadcastPayload(sala)); err != nil {
+				_ = conn.WriteControl(websocket.CloseMessage,
+					websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "Redis no disponible"), time.Now().Add(time.Second))
+				hub.Eliminar(cliente)
+				_ = conn.Close()
+				return
+			}
+		}
+		_ = broker.RenovarPresencia(usuario, instanciaActual())
+
+		heartbeat := time.NewTicker(10 * time.Second)
+		heartbeatStop := make(chan struct{})
+		defer heartbeat.Stop()
+		go func() {
+			for {
+				select {
+				case <-heartbeat.C:
+					_ = broker.RenovarPresencia(usuario, instanciaActual())
+				case <-heartbeatStop:
+					return
+				}
+			}
+		}()
+
 		defer func() {
+			close(heartbeatStop)
+			if hub.Contar(sala) == 1 {
+				broker.Unsubscribe(sala)
+			}
 			hub.Eliminar(cliente)
 			_ = conn.Close()
 		}()
@@ -72,8 +101,13 @@ func WebSocket(hub *services.ChatHub) gin.HandlerFunc {
 			}
 
 			if entrada.Tipo == "typing" {
+				_ = broker.MarcarEscribiendo(sala, usuario)
 				evento, _ := json.Marshal(gin.H{"tipo": "typing", "sala": sala, "usuario": usuario})
-				hub.Broadcast(sala, evento)
+				_ = broker.Publish(sala, evento)
+				continue
+			}
+			if entrada.Tipo == "heartbeat" {
+				_ = broker.RenovarPresencia(usuario, instanciaActual())
 				continue
 			}
 
@@ -90,7 +124,7 @@ func WebSocket(hub *services.ChatHub) gin.HandlerFunc {
 			}
 			evento, err := json.Marshal(mensaje)
 			if err == nil {
-				hub.Broadcast(sala, evento)
+				_ = broker.Publish(sala, evento)
 			}
 		}
 	}
