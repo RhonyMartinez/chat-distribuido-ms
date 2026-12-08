@@ -1,0 +1,104 @@
+{
+  "version": "2.0.0",
+  // En Windows las tareas usan Git Bash: los comandos son de bash (./scripts/prueba.sh, grep, paste).
+  "windows": {
+    "options": {
+      "shell": { "executable": "C:\\Program Files\\Git\\bin\\bash.exe", "args": ["-c"] }
+    }
+  },
+  "tasks": [
+    {
+      "label": "Topología: levantar",
+      "type": "shell",
+      "command": "docker compose up -d --build --wait && docker compose ps",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Topología: agregar cursos-3",
+      "type": "shell",
+      "command": "docker compose --profile escalado up -d --wait cursos-3",
+      "problemMatcher": []
+    },
+    {
+      "label": "Topología: estado",
+      "type": "shell",
+      "command": "docker compose ps && echo && curl -s localhost:8500/v1/health/state/any | grep -oE '\"ServiceID\":\"[^\"]+\",\"ServiceName\":\"[^\"]+\"|\"Status\":\"[a-z]+\"' | paste - - | grep -v '\"ServiceID\":\"\"'",
+      "problemMatcher": []
+    },
+    {
+      "label": "Topología: logs",
+      "type": "shell",
+      "command": "docker compose logs -f --tail 50 ${input:contenedor}",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Topología: matar contenedor",
+      "type": "shell",
+      "command": "docker kill ${input:contenedor}",
+      "problemMatcher": []
+    },
+    {
+      "label": "Topología: arrancar contenedor",
+      "type": "shell",
+      "command": "docker start ${input:contenedor}",
+      "problemMatcher": []
+    },
+    {
+      "label": "Topología: apagar todo",
+      "type": "shell",
+      "command": "docker compose --profile escalado down -v",
+      "problemMatcher": []
+    },
+    {
+      "label": "Go: pruebas unitarias",
+      "type": "shell",
+      "command": "go mod tidy && go vet ./... && go test ./...",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "k6: ejecutar escenario",
+      "type": "shell",
+      "command": "./scripts/prueba.sh ${input:escenario}",
+      "problemMatcher": []
+    },
+    {
+      "label": "Probar: petición al sistema",
+      "type": "shell",
+      "command": "for i in 1 2 3 4; do curl -s -o /dev/null -D - localhost:8080/api/cursos | grep -iE 'x-(gateway|instance)' | tr -d '\\r' | paste -sd' '; done",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "escenario",
+      "type": "pickString",
+      "description": "Escenario de prueba",
+      "options": [
+        { "label": "01 · Línea base", "value": "01" },
+        { "label": "02 · Carga normal", "value": "02" },
+        { "label": "03 · Estrés", "value": "03" },
+        { "label": "04 · Pico", "value": "04" },
+        { "label": "05 · Distribución", "value": "05" },
+        { "label": "06 · Escalado (1, 2 y 3 instancias)", "value": "06" },
+        { "label": "07 · Caída de cursos-1", "value": "07" },
+        { "label": "08 · Caída de gateway-1", "value": "08" },
+        { "label": "Todos", "value": "todos" }
+      ],
+      "default": "05"
+    },
+    {
+      "id": "contenedor",
+      "type": "pickString",
+      "description": "Contenedor",
+      "options": [
+        "cursos-1", "cursos-2", "cursos-3",
+        "matriculas-1", "matriculas-2",
+        "gateway-1", "gateway-2",
+        "haproxy", "consul", "postgres"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "go.testFlags": ["-v"],
+  "go.lintTool": "go vet",
+  "[go]": {
+    "editor.formatOnSave": true,
+    "editor.codeActionsOnSave": { "source.organizeImports": "explicit" }
+  },
+  "terminal.integrated.env.windows": { "MSYS_NO_PATHCONV": "1" }
+}

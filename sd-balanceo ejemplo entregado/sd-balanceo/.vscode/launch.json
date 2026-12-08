@@ -1,0 +1,58 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Depurar ms-cursos (entra a la rotación)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}/ms-cursos",
+      "env": {
+        "SERVICE_NAME": "ms-cursos",
+        "INSTANCE_ID": "cursos-debug",
+        "PORT": "8090",
+        "ADVERTISE_ADDR": "host.docker.internal",
+        "CONSUL_ADDR": "http://localhost:8500",
+        "DATABASE_URL": "postgres://sd:sd@localhost:55432/cursos?sslmode=disable",
+        "REPORTE_COSTO": "40000"
+      }
+    },
+    {
+      "name": "Depurar ms-matriculas (entra a la rotación)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}/ms-matriculas",
+      "env": {
+        "SERVICE_NAME": "ms-matriculas",
+        "INSTANCE_ID": "matriculas-debug",
+        "PORT": "8091",
+        "ADVERTISE_ADDR": "host.docker.internal",
+        "CONSUL_ADDR": "http://localhost:8500",
+        "DATABASE_URL": "postgres://sd:sd@localhost:55432/matriculas?sslmode=disable",
+        "CURSOS_SERVICE": "ms-cursos"
+      }
+    },
+    {
+      "name": "Depurar gateway (en localhost:8092)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}/gateway",
+      "env": {
+        "SERVICE_NAME": "api-gateway-debug",
+        "INSTANCE_ID": "gateway-debug",
+        "PORT": "8092",
+        "ADVERTISE_ADDR": "host.docker.internal",
+        "CONSUL_ADDR": "http://localhost:8500"
+      }
+    },
+    {
+      "name": "Depurar prueba del paquete actual",
+      "type": "go",
+      "request": "launch",
+      "mode": "test",
+      "program": "${fileDirname}"
+    }
+  ]
+}

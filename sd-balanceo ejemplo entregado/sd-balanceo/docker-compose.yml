@@ -1,0 +1,144 @@
+# Topología de ejecución:
+#   1 HAProxy · 2 API gateways · 1 Consul · 2 ms-cursos · 2 ms-matriculas
+#   + 1 PostgreSQL (una base lógica por servicio)
+#   + cursos-3 opcional (perfil "escalado") para el escenario 06
+#
+# Uso:  docker compose up -d --build --wait
+#       docker compose --profile escalado up -d --wait    (agrega cursos-3)
+
+name: sd-balanceo
+
+x-app: &app
+  # Una sola imagen para todos; solo cursos-1 la construye (build en paralelo
+  # de la misma etiqueta falla con "image already exists").
+  image: sd-balanceo/app:latest
+  restart: "no" # para que una instancia "matada" en las pruebas siga caída
+  networks: [sd-red]
+  # Permite alcanzar instancias que se depuran desde VS Code en el host.
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  deploy:
+    resources:
+      limits:
+        cpus: "0.50" # límite bajo a propósito: así se nota el efecto de escalar
+        memory: 64M
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+    interval: 3s
+    timeout: 2s
+    retries: 10
+    start_period: 5s
+
+x-ms-cursos: &ms-cursos
+  <<: *app
+  command: ["/app/ms-cursos"]
+  environment:
+    SERVICE_NAME: ms-cursos
+    CONSUL_ADDR: http://consul:8500
+    DATABASE_URL: postgres://sd:sd@postgres:5432/cursos?sslmode=disable
+    REPORTE_COSTO: "40000" # iteraciones SHA-256 por curso en /cursos/reporte
+  depends_on:
+    consul: { condition: service_started }
+    postgres: { condition: service_healthy }
+
+x-ms-matriculas: &ms-matriculas
+  <<: *app
+  command: ["/app/ms-matriculas"]
+  environment:
+    SERVICE_NAME: ms-matriculas
+    CONSUL_ADDR: http://consul:8500
+    DATABASE_URL: postgres://sd:sd@postgres:5432/matriculas?sslmode=disable
+    CURSOS_SERVICE: ms-cursos
+  depends_on:
+    consul: { condition: service_started }
+    postgres: { condition: service_healthy }
+
+x-gateway: &gateway
+  <<: *app
+  command: ["/app/gateway"]
+  environment:
+    SERVICE_NAME: api-gateway
+    CONSUL_ADDR: http://consul:8500
+    CURSOS_SERVICE: ms-cursos
+    MATRICULAS_SERVICE: ms-matriculas
+  depends_on:
+    consul: { condition: service_started }
+
+services:
+  consul:
+    image: hashicorp/consul:1.19
+    container_name: consul
+    command: agent -dev -client=0.0.0.0 -ui -log-level=warn
+    ports: ["8500:8500"] # UI: http://localhost:8500
+    extra_hosts: ["host.docker.internal:host-gateway"] # health checks a instancias en depuración
+    networks: [sd-red]
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    environment:
+      POSTGRES_USER: sd
+      POSTGRES_PASSWORD: sd
+    volumes:
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports: ["55432:5432"] # para depurar desde VS Code (55432 evita choques con un Postgres local)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sd"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    networks: [sd-red]
+
+  # ── ms-cursos ──────────────────────────────────────────────
+  # El hostname es el ID de la instancia en Consul y en X-Instance.
+  cursos-1:
+    <<: *ms-cursos
+    container_name: cursos-1
+    hostname: cursos-1
+    build: . # construye sd-balanceo/app para todos los servicios Go
+  cursos-2:
+    <<: *ms-cursos
+    container_name: cursos-2
+    hostname: cursos-2
+  cursos-3:
+    <<: *ms-cursos
+    container_name: cursos-3
+    hostname: cursos-3
+    profiles: ["escalado"]
+
+  # ── ms-matriculas ──────────────────────────────────────────
+  matriculas-1:
+    <<: *ms-matriculas
+    container_name: matriculas-1
+    hostname: matriculas-1
+  matriculas-2:
+    <<: *ms-matriculas
+    container_name: matriculas-2
+    hostname: matriculas-2
+
+  # ── API gateways ───────────────────────────────────────────
+  gateway-1:
+    <<: *gateway
+    container_name: gateway-1
+    hostname: gateway-1
+  gateway-2:
+    <<: *gateway
+    container_name: gateway-2
+    hostname: gateway-2
+
+  # ── Balanceador de carga ───────────────────────────────────
+  haproxy:
+    image: haproxy:2.9-alpine
+    container_name: haproxy
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "8080:8080" # entrada única del sistema
+      - "8404:8404" # estadísticas
+    depends_on:
+      gateway-1: { condition: service_started }
+      gateway-2: { condition: service_started }
+    networks: [sd-red]
+
+networks:
+  sd-red:
+    name: sd-red

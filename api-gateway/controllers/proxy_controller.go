@@ -21,7 +21,7 @@ func NewProxyController(targets []*url.URL) *ProxyController {
 func (h *ProxyController) Handler() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		index := h.next.Add(1) - 1
-		target := h.targets[index%uint64(len(h.targets))]
+		target := h.targets[index%uint64(len(h.targets))] //! rr
 		proxy := httputil.NewSingleHostReverseProxy(target)
 		proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "upstream unavailable", "detail": err.Error()})
