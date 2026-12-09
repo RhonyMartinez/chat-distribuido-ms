@@ -36,12 +36,6 @@ type outgoingFrame struct {
 	EventID string `json:"eventId,omitempty"`
 }
 
-type presenceFrame struct {
-	Type     string   `json:"type"`
-	Sala     string   `json:"sala"`
-	Usuarios []string `json:"usuarios"`
-}
-
 func NewChatController(service *services.ChatService, hub *services.RedisHub, instanceID string) *ChatController {
 	return &ChatController{
 		service:  service,
@@ -111,15 +105,17 @@ func (h *ChatController) Connect(c *gin.Context) {
 		connection.Close()
 		return
 	}
+	log.Printf("instance=%s websocket connected username=%q room=%q", h.instance, username, roomID)
 
 	outbound := make(chan []byte, 32)
 	writerDone := make(chan struct{})
-	go h.writePump(connectionContext, connection, subscription, outbound, writerDone)
+	go h.writePump(connectionContext, connection, subscription, outbound, roomID, room.Members, writerDone)
 	defer func() {
 		cancel()
 		subscription.Close()
 		connection.Close()
 		<-writerDone
+		log.Printf("instance=%s websocket disconnected username=%q room=%q", h.instance, username, roomID)
 
 		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
@@ -202,10 +198,12 @@ func (h *ChatController) Connect(c *gin.Context) {
 	}
 }
 
-func (h *ChatController) writePump(ctx context.Context, connection *websocket.Conn, subscription *redis.PubSub, outbound <-chan []byte, done chan<- struct{}) {
+func (h *ChatController) writePump(ctx context.Context, connection *websocket.Conn, subscription *redis.PubSub, outbound <-chan []byte, roomID string, members []string, done chan<- struct{}) {
 	defer close(done)
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
+	presenceTicker := time.NewTicker(time.Second)
+	defer presenceTicker.Stop()
 	messages := subscription.Channel()
 	for {
 		select {
@@ -213,6 +211,14 @@ func (h *ChatController) writePump(ctx context.Context, connection *websocket.Co
 			if !open {
 				_ = connection.Close()
 				return
+			}
+			var event struct {
+				Type      string `json:"type"`
+				EventID   string `json:"eventId"`
+				Instancia string `json:"instancia"`
+			}
+			if json.Unmarshal([]byte(message.Payload), &event) == nil && event.Type == "message" {
+				log.Printf("instance=%s redis_pubsub received room=%q eventId=%q source_instance=%q", h.instance, roomID, event.EventID, event.Instancia)
 			}
 			if err := writeWebSocketMessage(connection, []byte(message.Payload)); err != nil {
 				_ = connection.Close()
@@ -228,6 +234,10 @@ func (h *ChatController) writePump(ctx context.Context, connection *websocket.Co
 			if err := connection.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)); err != nil {
 				_ = connection.Close()
 				return
+			}
+		case <-presenceTicker.C:
+			if err := h.broadcastPresence(ctx, roomID, members); err != nil {
+				log.Printf("instance=%s presence refresh failed room=%q: %v", h.instance, roomID, err)
 			}
 		case <-ctx.Done():
 			_ = connection.Close()
@@ -254,15 +264,7 @@ func (h *ChatController) enqueueError(outbound chan<- []byte, writerDone <-chan 
 }
 
 func (h *ChatController) broadcastPresence(ctx context.Context, roomID string, members []string) error {
-	online, err := h.hub.OnlineMembers(ctx, members)
-	if err != nil {
-		return err
-	}
-	payload, err := json.Marshal(presenceFrame{Type: "presence", Sala: roomID, Usuarios: online})
-	if err != nil {
-		return err
-	}
-	return h.hub.Publish(ctx, roomID, payload)
+	return h.hub.PublishPresenceIfChanged(ctx, roomID, members)
 }
 
 func (h *ChatController) Health(c *gin.Context) {

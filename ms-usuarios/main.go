@@ -44,20 +44,24 @@ func main() {
 	}
 	userRedis := redis.NewClient(redisOptions)
 	if err := userRedis.Ping(ctx).Err(); err != nil {
+		_ = userRedis.Close()
 		log.Fatalf("no fue posible conectar con Redis para migrar usuarios existentes: %v", err)
 	}
+	defer func() {
+		if err := userRedis.Close(); err != nil {
+			log.Printf("no fue posible cerrar Redis de sesiones: %v", err)
+		}
+	}()
 	migrated, err := repositories.MigrateLegacyUsersFromRedis(ctx, pool, userRedis)
 	if err != nil {
 		log.Fatalf("no fue posible migrar usuarios existentes desde Redis: %v", err)
 	}
 	log.Printf("usuarios existentes importados desde Redis a PostgreSQL: %d", migrated)
-	if err := userRedis.Close(); err != nil {
-		log.Printf("no fue posible cerrar Redis de migración: %v", err)
-	}
 
 	repository := repositories.NewPostgresUserRepository(pool)
 	service := services.NewUserService(repository)
-	controller := controllers.NewUserController(service)
+	sessionRepository := repositories.NewRedisUserSessionRepository(userRedis)
+	controller := controllers.NewUserController(service, sessionRepository)
 
 	router := gin.Default()
 	router.GET("/health", controller.Health)

@@ -2,9 +2,11 @@ package controllers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -13,10 +15,39 @@ import (
 	"unichat/ms-usuarios/services"
 )
 
+type testUserSessionStore struct {
+	mu       sync.Mutex
+	sessions map[string]string
+}
+
+func newTestUserSessionStore() *testUserSessionStore {
+	return &testUserSessionStore{sessions: make(map[string]string)}
+}
+
+func (s *testUserSessionStore) Claim(_ context.Context, username, sessionID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.sessions[username]
+	if current != "" && current != sessionID {
+		return false, nil
+	}
+	s.sessions[username] = sessionID
+	return true, nil
+}
+
+func (s *testUserSessionStore) Release(_ context.Context, username, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessions[username] == sessionID {
+		delete(s.sessions, username)
+	}
+	return nil
+}
+
 func newUserControllerTestRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	controller := NewUserController(services.NewUserService(repositories.NewMemoryUserRepository()))
+	controller := NewUserController(services.NewUserService(repositories.NewMemoryUserRepository()), newTestUserSessionStore())
 	controller.RegisterRoutes(router, func(c *gin.Context) { c.Next() })
 	return router
 }
@@ -94,5 +125,53 @@ func TestFindReturnsNotFoundForMissingUser(t *testing.T) {
 	response := performUserRequest(newUserControllerTestRouter(), http.MethodGet, "/api/usuarios/missing", "")
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("lookup status = %d, want %d: %s", response.Code, http.StatusNotFound, response.Body)
+	}
+}
+
+func TestUserSessionRejectsConcurrentSessionAndReleaseIsOwnerOnly(t *testing.T) {
+	router := newUserControllerTestRouter()
+	created := performUserRequest(router, http.MethodPost, "/api/usuarios", `{"username":"ana"}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("registration status = %d, want %d: %s", created.Code, http.StatusCreated, created.Body)
+	}
+
+	claim := func(sessionID string) *httptest.ResponseRecorder {
+		return performUserRequest(router, http.MethodPost, "/api/usuarios/ana/sesion", `{"sessionId":"`+sessionID+`"}`)
+	}
+	release := func(sessionID string) *httptest.ResponseRecorder {
+		return performUserRequest(router, http.MethodDelete, "/api/usuarios/ana/sesion", `{"sessionId":"`+sessionID+`"}`)
+	}
+
+	if response := claim("tab-a"); response.Code != http.StatusNoContent {
+		t.Fatalf("first claim status = %d, want %d: %s", response.Code, http.StatusNoContent, response.Body)
+	}
+	if response := claim("tab-a"); response.Code != http.StatusNoContent {
+		t.Fatalf("same-session renewal status = %d, want %d: %s", response.Code, http.StatusNoContent, response.Body)
+	}
+	conflict := claim("tab-b")
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("second-session claim status = %d, want %d: %s", conflict.Code, http.StatusConflict, conflict.Body)
+	}
+	var conflictBody struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(conflict.Body.Bytes(), &conflictBody); err != nil {
+		t.Fatalf("decode session conflict: %v", err)
+	}
+	if conflictBody.Code != "session_active" {
+		t.Fatalf("session conflict code = %q, want session_active", conflictBody.Code)
+	}
+
+	if response := release("tab-b"); response.Code != http.StatusNoContent {
+		t.Fatalf("non-owner release status = %d, want %d: %s", response.Code, http.StatusNoContent, response.Body)
+	}
+	if response := claim("tab-b"); response.Code != http.StatusConflict {
+		t.Fatalf("claim after non-owner release status = %d, want %d", response.Code, http.StatusConflict)
+	}
+	if response := release("tab-a"); response.Code != http.StatusNoContent {
+		t.Fatalf("owner release status = %d, want %d: %s", response.Code, http.StatusNoContent, response.Body)
+	}
+	if response := claim("tab-b"); response.Code != http.StatusNoContent {
+		t.Fatalf("claim after owner release status = %d, want %d: %s", response.Code, http.StatusNoContent, response.Body)
 	}
 }

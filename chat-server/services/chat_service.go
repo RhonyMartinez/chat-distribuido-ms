@@ -211,6 +211,7 @@ func (s *ChatService) SendMessage(ctx context.Context, roomID, username, clientM
 	if err := s.broadcaster.Publish(ctx, roomID, realtime); err != nil {
 		return event, fmt.Errorf("message persisted but realtime delivery failed: %w", err)
 	}
+	log.Printf("instance=%s redis_pubsub published room=%q eventId=%q", s.instanceID, roomID, event.EventID)
 	return event, nil
 }
 

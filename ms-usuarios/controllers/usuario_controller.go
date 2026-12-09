@@ -12,16 +12,19 @@ import (
 )
 
 type UserController struct {
-	service *services.UserService
+	service  *services.UserService
+	sessions services.UserSessionStore
 }
 
-func NewUserController(service *services.UserService) *UserController {
-	return &UserController{service: service}
+func NewUserController(service *services.UserService, sessions services.UserSessionStore) *UserController {
+	return &UserController{service: service, sessions: sessions}
 }
 
 func (h *UserController) RegisterRoutes(router *gin.Engine, idempotencyMiddleware gin.HandlerFunc) {
 	router.POST("/api/usuarios", idempotencyMiddleware, h.Register)
 	router.GET("/api/usuarios/:nombre", h.Find)
+	router.POST("/api/usuarios/:nombre/sesion", h.ClaimSession)
+	router.DELETE("/api/usuarios/:nombre/sesion", h.ReleaseSession)
 }
 
 func (h *UserController) Health(c *gin.Context) {
@@ -49,10 +52,59 @@ func (h *UserController) Register(c *gin.Context) {
 		return
 	}
 	if !created {
-		c.JSON(http.StatusConflict, gin.H{"error": "username already exists"})
+		c.JSON(http.StatusConflict, gin.H{"error": "username already exists", "code": "username_exists"})
 		return
 	}
 	c.JSON(http.StatusCreated, dto.UserResponse{Username: user.Username})
+}
+
+func (h *UserController) ClaimSession(c *gin.Context) {
+	var request dto.UserSessionRequest
+	if err := c.ShouldBindJSON(&request); err != nil || strings.TrimSpace(request.SessionID) == "" || len(request.SessionID) > 128 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "sessionId is required"})
+		return
+	}
+
+	username := c.Param("nombre")
+	_, found, err := h.service.Find(c.Request.Context(), username)
+	if err != nil {
+		log.Printf("user session lookup failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user service unavailable"})
+		return
+	}
+	if !found {
+		c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
+		return
+	}
+
+	claimed, err := h.sessions.Claim(c.Request.Context(), username, strings.TrimSpace(request.SessionID))
+	if err != nil {
+		log.Printf("user session claim failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user session service unavailable"})
+		return
+	}
+	if !claimed {
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "username already has an active session",
+			"code":  "session_active",
+		})
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *UserController) ReleaseSession(c *gin.Context) {
+	var request dto.UserSessionRequest
+	if err := c.ShouldBindJSON(&request); err != nil || strings.TrimSpace(request.SessionID) == "" || len(request.SessionID) > 128 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "sessionId is required"})
+		return
+	}
+	if err := h.sessions.Release(c.Request.Context(), c.Param("nombre"), strings.TrimSpace(request.SessionID)); err != nil {
+		log.Printf("user session release failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user session service unavailable"})
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func (h *UserController) Find(c *gin.Context) {

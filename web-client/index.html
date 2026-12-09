@@ -17,13 +17,14 @@
         <h1>Las buenas ideas<br>empiezan <span>conversando.</span></h1>
         <p class="welcome-copy">Entra a una sala o crea una nueva. Tu equipo, sus mensajes y el historial, en un solo lugar.</p>
         <form id="login-form" class="login-form">
-          <label for="username">¿Cómo te llamas?</label>
+          <label for="username">Nombre de usuario</label>
           <div class="input-with-icon">
             <span aria-hidden="true">@</span>
             <input id="username" name="username" autocomplete="nickname" maxlength="64" placeholder="Tu nombre de usuario" required>
           </div>
-          <button class="button button-primary button-wide" type="submit">Entrar al chat <span aria-hidden="true">→</span></button>
+          <button class="button button-primary button-wide" type="submit"><span id="auth-submit-label">Registrarse y entrar</span><span aria-hidden="true">→</span></button>
           <p class="form-error" id="login-error" role="alert"></p>
+          <button class="auth-mode-toggle" id="auth-mode-toggle" type="button" aria-pressed="false">¿Ya tienes cuenta? Inicia sesión</button>
         </form>
         <p class="privacy-note">Demo académica: no se solicita contraseña.</p>
       </div>
@@ -71,6 +72,7 @@
         </div>
 
         <section class="conversation hidden" id="conversation" aria-label="Conversación">
+          <button class="history-more hidden" id="history-more" type="button">Cargar mensajes anteriores</button>
           <div class="message-list" id="message-list" aria-live="polite"></div>
           <div class="typing-indicator" id="typing-indicator" aria-live="polite"></div>
           <form class="composer" id="message-form">

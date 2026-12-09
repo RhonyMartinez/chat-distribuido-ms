@@ -1,9 +1,14 @@
 const state = {
+  authMode: "register",
   username: "",
   rooms: [],
   activeRoom: null,
+  historyPage: 1,
+  historyTotalPages: 0,
+  historyLoading: false,
   socket: null,
   heartbeat: null,
+  sessionHeartbeat: null,
   typingTimer: null,
   toastTimer: null,
 };
@@ -25,6 +30,7 @@ async function api(path, options = {}) {
   if (!response.ok) {
     const error = new Error(body.error || `La solicitud falló (${response.status}).`);
     error.status = response.status;
+    error.code = body.code;
     throw error;
   }
   return body;
@@ -32,6 +38,33 @@ async function api(path, options = {}) {
 
 function idempotencyKey() {
   return crypto.randomUUID();
+}
+
+function browserSessionID() {
+  let sessionID = sessionStorage.getItem("unichat.sessionId");
+  if (!sessionID) {
+    sessionID = crypto.randomUUID();
+    sessionStorage.setItem("unichat.sessionId", sessionID);
+  }
+  return sessionID;
+}
+
+function userSessionPath(username) {
+  return `/api/usuarios/${encodeURIComponent(username)}/sesion`;
+}
+
+async function claimUserSession(username) {
+  await api(userSessionPath(username), {
+    method: "POST",
+    body: JSON.stringify({ sessionId: browserSessionID() }),
+  });
+}
+
+async function releaseUserSession(username) {
+  await api(userSessionPath(username), {
+    method: "DELETE",
+    body: JSON.stringify({ sessionId: browserSessionID() }),
+  });
 }
 
 function showToast(message) {
@@ -57,38 +90,56 @@ loginForm.addEventListener("submit", async (event) => {
   loginError.textContent = "";
   const username = $("#username").value.trim();
   if (!username) return;
+  const authMode = state.authMode;
   const button = loginForm.querySelector("button");
+  const modeToggle = $("#auth-mode-toggle");
   button.disabled = true;
+  modeToggle.disabled = true;
   try {
-    await api("/api/usuarios", {
-      method: "POST",
-      headers: { "Idempotency-Key": idempotencyKey() },
-      body: JSON.stringify({ username }),
-    });
+    if (authMode === "register") {
+      await api("/api/usuarios", {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey() },
+        body: JSON.stringify({ username }),
+      });
+    } else {
+      await api(`/api/usuarios/${encodeURIComponent(username)}`);
+    }
     await enterWorkspace(username);
   } catch (error) {
-    if (error.status === 409) {
-      try {
-        await api(`/api/usuarios/${encodeURIComponent(username)}`);
-        await enterWorkspace(username);
-      } catch {
-        loginError.textContent = "No fue posible verificar el usuario. Intenta de nuevo.";
-      }
+    if (error.code === "username_exists") {
+      loginError.textContent = "Ese nombre ya está registrado. Cambia a iniciar sesión para volver a entrar.";
+    } else if (error.code === "session_active") {
+      loginError.textContent = "Ese usuario ya tiene una sesión activa en otro navegador.";
+    } else if (authMode === "login" && error.status === 404) {
+      loginError.textContent = "Ese usuario no está registrado. Cambia a registrarse para crear la cuenta.";
     } else {
       loginError.textContent = error.message || "No fue posible conectar con el servicio.";
     }
   } finally {
     button.disabled = false;
+    modeToggle.disabled = false;
   }
 });
 
+$("#auth-mode-toggle").addEventListener("click", (event) => {
+  const isLogin = state.authMode === "register";
+  state.authMode = isLogin ? "login" : "register";
+  $("#auth-submit-label").textContent = isLogin ? "Iniciar sesión" : "Registrarse y entrar";
+  event.currentTarget.textContent = isLogin ? "¿No tienes cuenta? Regístrate" : "¿Ya tienes cuenta? Inicia sesión";
+  event.currentTarget.setAttribute("aria-pressed", String(isLogin));
+  loginError.textContent = "";
+});
+
 async function enterWorkspace(username) {
+  await claimUserSession(username);
   state.username = username;
   localStorage.setItem("unichat.username", username);
   $("#profile-name").textContent = username;
   $("#profile-avatar").textContent = escapeInitial(username);
   welcome.classList.add("hidden");
   workspace.classList.remove("hidden");
+  startSessionHeartbeat(username);
   try {
     await loadRooms();
   } catch (error) {
@@ -96,7 +147,43 @@ async function enterWorkspace(username) {
   }
 }
 
-$("#logout").addEventListener("click", () => {
+function stopSessionHeartbeat() {
+  clearInterval(state.sessionHeartbeat);
+  state.sessionHeartbeat = null;
+}
+
+function startSessionHeartbeat(username) {
+  stopSessionHeartbeat();
+  let renewalPending = false;
+  state.sessionHeartbeat = setInterval(async () => {
+    if (renewalPending || state.username !== username) return;
+    renewalPending = true;
+    try {
+      await claimUserSession(username);
+    } catch (error) {
+      if (state.username !== username) return;
+      if (error.code === "session_active") {
+        stopSessionHeartbeat();
+        disconnectSocket();
+        state.username = "";
+        state.activeRoom = null;
+        localStorage.removeItem("unichat.username");
+        workspace.classList.add("hidden");
+        welcome.classList.remove("hidden");
+        $("#username").value = username;
+        loginError.textContent = "Esta sesión se abrió en otro navegador. Inicia con otro usuario.";
+      } else {
+        showToast("No se pudo renovar la sesión. Se intentará de nuevo.");
+      }
+    } finally {
+      renewalPending = false;
+    }
+  }, 10000);
+}
+
+$("#logout").addEventListener("click", async () => {
+  const username = state.username;
+  stopSessionHeartbeat();
   disconnectSocket();
   state.username = "";
   state.activeRoom = null;
@@ -104,6 +191,13 @@ $("#logout").addEventListener("click", () => {
   workspace.classList.add("hidden");
   welcome.classList.remove("hidden");
   $("#username").focus();
+  if (username) {
+    try {
+      await releaseUserSession(username);
+    } catch (error) {
+      showToast(error.message || "No se pudo liberar la sesión; expirará automáticamente.");
+    }
+  }
 });
 
 $("#new-room-toggle").addEventListener("click", () => {
@@ -173,6 +267,8 @@ async function openRoom(room) {
     });
     const current = await api(`/api/salas/${encodeURIComponent(room.id)}`);
     state.activeRoom = current;
+    state.historyPage = 1;
+    state.historyTotalPages = 0;
     renderRooms();
     renderRoomDetails(current);
     $("#active-room-name").textContent = current.name;
@@ -232,22 +328,73 @@ $("#notification-toggle").addEventListener("change", async (event) => {
 async function loadHistory(roomID) {
   try {
     const result = await api(`/api/historial/${encodeURIComponent(roomID)}?pagina=1&limite=50`);
+    if (state.activeRoom?.id !== roomID) return;
     $("#message-list").replaceChildren();
+    state.historyPage = result.pagina || 1;
+    state.historyTotalPages = result.totalPaginas || 0;
     for (const message of result.mensajes || []) appendHistoryEvent(message);
+    updateHistoryPagination();
   } catch {
     showToast("No se pudo cargar el historial. Puedes seguir conversando.");
   }
 }
 
-function appendHistoryEvent(event) {
-  if (event.tipo === "entrada" || event.tipo === "salida") {
-    appendRoomActivity(event);
-    return;
+$("#history-more").addEventListener("click", async () => {
+  const roomID = state.activeRoom?.id;
+  if (!roomID || state.historyLoading || state.historyPage >= state.historyTotalPages) return;
+
+  state.historyLoading = true;
+  const button = $("#history-more");
+  button.disabled = true;
+  const nextPage = state.historyPage + 1;
+  try {
+    const result = await api(`/api/historial/${encodeURIComponent(roomID)}?pagina=${nextPage}&limite=50`);
+    if (state.activeRoom?.id !== roomID) return;
+
+    const list = $("#message-list");
+    const previousHeight = list.scrollHeight;
+    const olderMessages = document.createDocumentFragment();
+    for (const message of result.mensajes || []) {
+      olderMessages.append(createHistoryEvent(message));
+    }
+    list.prepend(olderMessages);
+    list.scrollTop += list.scrollHeight - previousHeight;
+    state.historyPage = result.pagina || nextPage;
+    state.historyTotalPages = result.totalPaginas || state.historyTotalPages;
+    updateHistoryPagination();
+  } catch (error) {
+    showToast(error.message || "No se pudieron cargar mensajes anteriores.");
+  } finally {
+    state.historyLoading = false;
+    button.disabled = false;
   }
-  appendMessage(event);
+});
+
+function updateHistoryPagination() {
+  const button = $("#history-more");
+  button.classList.toggle("hidden", state.historyPage >= state.historyTotalPages);
+}
+
+function appendHistoryEvent(event) {
+  $("#message-list").append(createHistoryEvent(event));
+  $("#message-list").scrollTop = $("#message-list").scrollHeight;
+}
+
+function createHistoryEvent(event) {
+  if (event.tipo === "entrada" || event.tipo === "salida") {
+    return createRoomActivity(event);
+  }
+  return createMessage(event);
 }
 
 function appendRoomActivity(event) {
+  const item = createRoomActivity(event);
+  const list = $("#message-list");
+  list.append(item);
+  list.scrollTop = list.scrollHeight;
+}
+
+function createRoomActivity(event) {
   const action = event.tipo === "entrada" ? "entró a la sala" : "salió de la sala";
   const date = new Date(event.fecha);
   const time = Number.isNaN(date.getTime())
@@ -256,9 +403,7 @@ function appendRoomActivity(event) {
   const item = document.createElement("div");
   item.className = "system-message room-activity";
   item.textContent = `${event.usuario || "Un usuario"} ${action}${time ? ` · ${time}` : ""}`;
-  const list = $("#message-list");
-  list.append(item);
-  list.scrollTop = list.scrollHeight;
+  return item;
 }
 
 function connectSocket(room) {
@@ -315,7 +460,13 @@ function renderPresence(onlineUsers) {
 }
 
 function appendMessage(message) {
+  const item = createMessage(message);
   const list = $("#message-list");
+  list.append(item);
+  list.scrollTop = list.scrollHeight;
+}
+
+function createMessage(message) {
   const item = document.createElement("article");
   item.className = "message";
   const avatar = document.createElement("div");
@@ -336,8 +487,7 @@ function appendMessage(message) {
   meta.append(author, time);
   body.append(meta, text);
   item.append(avatar, body);
-  list.append(item);
-  list.scrollTop = list.scrollHeight;
+  return item;
 }
 
 $("#message-form").addEventListener("submit", (event) => {
@@ -375,7 +525,14 @@ $("#close-sidebar").addEventListener("click", closeSidebar);
 const previousUser = localStorage.getItem("unichat.username");
 if (previousUser) {
   $("#username").value = previousUser;
-  api(`/api/usuarios/${encodeURIComponent(previousUser)}`)
-    .then(() => enterWorkspace(previousUser))
-    .catch(() => localStorage.removeItem("unichat.username"));
+  enterWorkspace(previousUser).catch((error) => {
+    if (error.code === "session_active") {
+      loginError.textContent = "Este usuario ya tiene una sesión activa en otro navegador. Cierra esa sesión y vuelve a cargar.";
+    } else if (error.status === 404) {
+      localStorage.removeItem("unichat.username");
+      loginError.textContent = "Ese usuario ya no está registrado. Elige otro nombre.";
+    } else {
+      loginError.textContent = error.message || "No se pudo reanudar la sesión.";
+    }
+  });
 }
