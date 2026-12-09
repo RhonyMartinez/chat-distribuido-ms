@@ -33,3 +33,7 @@ func (s *MessageKeyStore) SetIfAbsent(ctx context.Context, key, value string, tt
 func (s *MessageKeyStore) Set(ctx context.Context, key, value string, ttl time.Duration) error {
 	return s.client.Set(ctx, key, value, ttl).Err()
 }
+
+func (s *MessageKeyStore) Delete(ctx context.Context, key string) error {
+	return s.client.Del(ctx, key).Err()
+}

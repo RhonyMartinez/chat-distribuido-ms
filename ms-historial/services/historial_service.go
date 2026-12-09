@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,44 +11,33 @@ import (
 	"unichat/ms-historial/repositories"
 )
 
-var ErrMissingEventID = errors.New("eventId is required")
+var (
+	ErrInvalidEvent   = errors.New("invalid chat event")
+	ErrMissingEventID = fmt.Errorf("%w: eventId is required", ErrInvalidEvent)
+)
 
 type HistoryService struct {
-	repository *repositories.MemoryMessageRepository
+	repository repositories.MessageRepository
 }
 
-func NewHistoryService(repository *repositories.MemoryMessageRepository) *HistoryService {
+func NewHistoryService(repository repositories.MessageRepository) *HistoryService {
 	return &HistoryService{repository: repository}
 }
 
-func (s *HistoryService) ProcesarMensaje(body []byte) error {
+func (s *HistoryService) ProcesarMensaje(ctx context.Context, body []byte) error {
 	var message entities.Message
 	if err := json.Unmarshal(body, &message); err != nil {
-		return fmt.Errorf("decode event JSON: %w", err)
+		return fmt.Errorf("%w: decode event JSON: %v", ErrInvalidEvent, err)
 	}
 	if strings.TrimSpace(message.EventID) == "" {
 		return ErrMissingEventID
 	}
-	s.repository.Save(message)
+	if _, err := s.repository.Save(ctx, message); err != nil {
+		return fmt.Errorf("save history event: %w", err)
+	}
 	return nil
 }
 
-func (s *HistoryService) ListByRoom(room string) []entities.Message {
-	return s.repository.ListByRoom(room)
-}
-
-func (s *HistoryService) Page(room string, page, limit int) ([]entities.Message, int) {
-	all := s.repository.ListByRoom(room)
-	total := len(all)
-	if total == 0 || page > (total+limit-1)/limit {
-		return make([]entities.Message, 0), total
-	}
-	end := total - (page-1)*limit
-	start := end - limit
-	if start < 0 {
-		start = 0
-	}
-	pageMessages := make([]entities.Message, end-start)
-	copy(pageMessages, all[start:end])
-	return pageMessages, total
+func (s *HistoryService) Page(ctx context.Context, room string, page, limit int) ([]entities.Message, int, error) {
+	return s.repository.PageByRoom(ctx, room, page, limit)
 }

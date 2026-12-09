@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"context"
 	"testing"
 
 	"unichat/ms-historial/entities"
@@ -12,22 +13,28 @@ func TestMemoryMessageRepositoryOrderDuplicatesAndRooms(t *testing.T) {
 	second := entities.Message{EventID: "event-2", Sala: "general", Mensaje: "segundo"}
 	otherRoom := entities.Message{EventID: "event-3", Sala: "privada", Mensaje: "otro"}
 
-	if !repository.Save(first) || !repository.Save(second) || !repository.Save(otherRoom) {
+	if saved, _ := repository.Save(context.Background(), first); !saved {
 		t.Fatal("Save returned false for a new event")
 	}
-	if repository.Save(first) {
+	if saved, _ := repository.Save(context.Background(), second); !saved {
+		t.Fatal("Save returned false for a new event")
+	}
+	if saved, _ := repository.Save(context.Background(), otherRoom); !saved {
+		t.Fatal("Save returned false for a new event")
+	}
+	if saved, _ := repository.Save(context.Background(), first); saved {
 		t.Fatal("Save returned true for a duplicate eventId")
 	}
 
-	general := repository.ListByRoom("general")
-	if len(general) != 2 || general[0].EventID != "event-1" || general[1].EventID != "event-2" {
+	general, total, _ := repository.PageByRoom(context.Background(), "general", 1, 50)
+	if total != 2 || len(general) != 2 || general[0].EventID != "event-1" || general[1].EventID != "event-2" {
 		t.Fatalf("general messages = %+v, want event-1 then event-2", general)
 	}
-	private := repository.ListByRoom("privada")
+	private, _, _ := repository.PageByRoom(context.Background(), "privada", 1, 50)
 	if len(private) != 1 || private[0].EventID != "event-3" {
 		t.Fatalf("private messages = %+v, want event-3", private)
 	}
-	if empty := repository.ListByRoom("sin-mensajes"); empty == nil || len(empty) != 0 {
+	if empty, _, _ := repository.PageByRoom(context.Background(), "sin-mensajes", 1, 50); empty == nil || len(empty) != 0 {
 		t.Fatalf("empty room messages = %#v, want non-nil empty slice", empty)
 	}
 }

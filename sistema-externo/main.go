@@ -10,7 +10,19 @@ import (
 )
 
 func main() {
-	service := services.NewWebhookService(repositories.NewMemoryEventRepository())
+	discordNotifier, err := services.NewDiscordNotifierFromEnv()
+	if err != nil {
+		log.Fatalf("invalid Discord webhook configuration: %v", err)
+	}
+	var notifier services.EventNotifier
+	if discordNotifier != nil {
+		notifier = discordNotifier
+		log.Println("Discord webhook enabled")
+	} else {
+		log.Println("Discord webhook disabled")
+	}
+
+	service := services.NewWebhookService(repositories.NewMemoryEventRepository(), notifier)
 	controller := controllers.NewWebhookController(service)
 	router := gin.Default()
 	router.GET("/health", controller.Health)

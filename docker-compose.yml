@@ -155,9 +155,12 @@ services:
       INSTANCE_ID: ms-historial-1
       CONSUL_ADDR: http://consul:8500
       CONSUL_SERVICE_ADDRESS: ms-historial
+      DATABASE_URL: ${MS_HISTORIAL_DATABASE_URL:-postgres://${POSTGRES_USER:-unichat}:${POSTGRES_PASSWORD:-unichat}@postgres:5432/historial_db?sslmode=disable}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
     depends_on:
       consul:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
@@ -174,6 +177,8 @@ services:
       CONSUL_SERVICE_ADDRESS: chat-server-1
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-4-neon}
     depends_on:
       consul:
         condition: service_healthy
@@ -194,6 +199,8 @@ services:
       CONSUL_SERVICE_ADDRESS: chat-server-2
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-4-neon}
     depends_on:
       consul:
         condition: service_healthy
@@ -214,6 +221,8 @@ services:
       CONSUL_SERVICE_ADDRESS: chat-server-3
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       RABBITMQ_URL: ${RABBITMQ_URL:-amqp://unichat:unichat@rabbitmq:5672/}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-4-neon}
     depends_on:
       consul:
         condition: service_healthy
@@ -251,6 +260,7 @@ services:
         SERVICE_PATH: sistema-externo
     environment:
       INSTANCE_ID: sistema-externo-1
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8080/health"]
       interval: 5s

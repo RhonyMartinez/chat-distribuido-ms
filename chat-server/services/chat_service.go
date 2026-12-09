@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +22,7 @@ var (
 	ErrNotRoomMember       = errors.New("user is not a member of the room")
 	ErrInvalidMessage      = errors.New("message is invalid")
 	ErrIdempotencyConflict = errors.New("clientMessageId was already used with a different message")
+	ErrMessageBlocked      = errors.New("message blocked by content moderation")
 )
 
 type RoomDirectory interface {
@@ -39,6 +41,7 @@ type MessageKeyStore interface {
 	Get(context.Context, string) (string, bool, error)
 	SetIfAbsent(context.Context, string, string, time.Duration) (bool, error)
 	Set(context.Context, string, string, time.Duration) error
+	Delete(context.Context, string) error
 }
 
 type ChatService struct {
@@ -46,6 +49,7 @@ type ChatService struct {
 	events      EventPublisher
 	broadcaster RoomBroadcaster
 	messageKeys MessageKeyStore
+	moderator   MessageModerator
 	instanceID  string
 }
 
@@ -64,10 +68,11 @@ type messageKeyRecord struct {
 	Event       entities.MessageEvent `json:"event"`
 	Fingerprint string                `json:"fingerprint"`
 	Published   bool                  `json:"published"`
+	Moderated   bool                  `json:"moderated"`
 }
 
-func NewChatService(rooms RoomDirectory, events EventPublisher, broadcaster RoomBroadcaster, keys MessageKeyStore, instanceID string) *ChatService {
-	return &ChatService{rooms: rooms, events: events, broadcaster: broadcaster, messageKeys: keys, instanceID: instanceID}
+func NewChatService(rooms RoomDirectory, events EventPublisher, broadcaster RoomBroadcaster, keys MessageKeyStore, instanceID string, moderator MessageModerator) *ChatService {
+	return &ChatService{rooms: rooms, events: events, broadcaster: broadcaster, messageKeys: keys, instanceID: instanceID, moderator: moderator}
 }
 
 func (s *ChatService) Room(ctx context.Context, roomID, username string) (entities.Room, error) {
@@ -111,6 +116,14 @@ func (s *ChatService) SendMessage(ctx context.Context, roomID, username, clientM
 	if published {
 		return event, nil
 	}
+	if s.moderator != nil {
+		if err := s.moderateMessage(ctx, key, event.Mensaje); err != nil {
+			if errors.Is(err, ErrMessageBlocked) {
+				return entities.MessageEvent{}, err
+			}
+			return entities.MessageEvent{}, fmt.Errorf("moderate chat message: %w", err)
+		}
+	}
 	if err := s.events.Publish(ctx, event); err != nil {
 		return entities.MessageEvent{}, fmt.Errorf("persist chat event: %w", err)
 	}
@@ -150,6 +163,43 @@ func (s *ChatService) SendMessage(ctx context.Context, roomID, username, clientM
 		return event, fmt.Errorf("message persisted but realtime delivery failed: %w", err)
 	}
 	return event, nil
+}
+
+func (s *ChatService) moderateMessage(ctx context.Context, key, message string) error {
+	value, found, err := s.messageKeys.Get(ctx, key)
+	if err != nil {
+		return fmt.Errorf("read message moderation record: %w", err)
+	}
+	if !found {
+		return errors.New("message idempotency record disappeared before moderation")
+	}
+	var record messageKeyRecord
+	if err := json.Unmarshal([]byte(value), &record); err != nil {
+		return fmt.Errorf("decode message moderation record: %w", err)
+	}
+	if record.Moderated {
+		return nil
+	}
+
+	allowed, err := s.moderator.Moderate(ctx, message)
+	if err != nil {
+		log.Printf("Gemini moderation unavailable; allowing message (fail-open): %v", err)
+	} else if !allowed {
+		if err := s.messageKeys.Delete(ctx, key); err != nil {
+			return fmt.Errorf("release blocked message idempotency key: %w", err)
+		}
+		return ErrMessageBlocked
+	}
+
+	record.Moderated = true
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("encode moderation result: %w", err)
+	}
+	if err := s.messageKeys.Set(ctx, key, string(encoded), 24*time.Hour); err != nil {
+		return fmt.Errorf("save moderation result: %w", err)
+	}
+	return nil
 }
 
 func (s *ChatService) eventForMessage(ctx context.Context, room, username, clientMessageID, message string, notify bool) (entities.MessageEvent, string, bool, error) {

@@ -177,7 +177,9 @@ func (h *ChatController) Connect(c *gin.Context) {
 					h.enqueueError(outbound, writerDone, "message was accepted but delivery confirmation failed; retry with the same clientMessageId", event.EventID)
 					continue
 				}
-				if errors.Is(err, services.ErrInvalidMessage) || errors.Is(err, services.ErrIdempotencyConflict) {
+				if errors.Is(err, services.ErrMessageBlocked) {
+					h.enqueueError(outbound, writerDone, "message blocked by content moderation", "")
+				} else if errors.Is(err, services.ErrInvalidMessage) || errors.Is(err, services.ErrIdempotencyConflict) {
 					h.enqueueError(outbound, writerDone, err.Error(), "")
 				} else {
 					log.Printf("instance=%s could not accept chat message: %v", h.instance, err)

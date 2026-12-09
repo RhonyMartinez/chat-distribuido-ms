@@ -34,7 +34,7 @@ Cada servicio tiene su propio módulo Go. Los servicios de negocio siguen capas 
 ├── chat-server/             WebSocket, presencia, Pub/Sub y publicación de eventos
 ├── ms-usuarios/             Registro y consulta de usuarios
 ├── ms-salas/                Creación, listado y unión a salas
-├── ms-historial/            Consumo de eventos e historial paginado en memoria
+├── ms-historial/            Consumo de eventos e historial paginado en PostgreSQL
 ├── worker-notificaciones/   Consumo RabbitMQ, reintentos, DLQ y Telegram opcional
 ├── sistema-externo/         Receptor de webhooks deduplicados por eventId
 ├── web-client/              Cliente web adaptable para registro, salas y chat
@@ -81,6 +81,20 @@ Detener los contenedores con `docker compose down`.
 
 El worker permite ajustar los reintentos del webhook desde `.env`: `WEBHOOK_MAX_INTENTOS` (4), `WEBHOOK_BACKOFF_MS` (1000) y `WEBHOOK_TIMEOUT_MS` (5000). Los valores se pasan al contenedor desde Compose.
 
+El sistema externo puede reenviar los eventos a un canal de Discord mediante un webhook entrante gratuito. Crea el webhook desde los ajustes del canal de Discord (Integraciones → Webhooks), guarda su URL en `DISCORD_WEBHOOK_URL` dentro de `.env` y reconstruye `sistema-externo`. No reemplaces `EXTERNAL_WEBHOOK_URL`: el worker sigue enviando primero al servicio local, que conserva la deduplicación por `eventId` y la vista de eventos. Si Discord no acepta el evento, el servicio responde con error para activar los reintentos y la DLQ del worker. La URL del webhook es secreta; no la compartas ni la subas al repositorio. Sin `DISCORD_WEBHOOK_URL`, el receptor local funciona como antes, sin enviar a Discord.
+
+La moderación de mensajes es opcional y usa Gemini antes de publicar en RabbitMQ o difundir por WebSocket. Para activarla, configura `GEMINI_API_KEY` en `.env`; `GEMINI_MODEL` usa `gemini-4-neon` por defecto. Solo se envía el texto del mensaje, sin sala, usuario ni `eventId`. Se bloquean únicamente amenazas directas, acoso/insultos dirigidos y contenido sexual explícito; los casos ambiguos se permiten. Si falta la clave o Gemini falla, el chat funciona en modo *fail-open* y permite el mensaje. Los mensajes de historial se guardan en la base lógica PostgreSQL `historial_db`.
+
+`docker/postgres/init.sql` crea `historial_db` al inicializar un volumen PostgreSQL nuevo. Si ya tenías un volumen creado antes de este cambio, crea la base una sola vez (sin borrar ni recrear el volumen):
+
+```powershell
+$databaseExists = docker compose exec -T postgres psql -U unichat -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'historial_db';"
+if ($LASTEXITCODE -ne 0) { throw "No se pudo consultar PostgreSQL." }
+if ((@($databaseExists) -join "").Trim() -ne "1") {
+  docker compose exec -T postgres psql -U unichat -d postgres -c "CREATE DATABASE historial_db;"
+}
+```
+
 ## Ejecución de un módulo fuera de Docker
 
 Cada módulo puede ejecutarse por separado. Por ejemplo:
@@ -92,6 +106,14 @@ go run .
 ```
 
 En ejecución local, configure `PORT` si el puerto `8080` está ocupado y `CONSUL_ADDR`/`CONSUL_SERVICE_ADDRESS` para registrar servicios y gateways. El chat usa `ROOMS_SERVICE_URL` para consultar la sala y necesita Redis y RabbitMQ disponibles; ejecutar solo `go run .` no levanta esas dependencias.
+
+La prueba de integración PostgreSQL de `ms-historial` se ejecuta si se define `MS_HISTORIAL_TEST_DATABASE_URL`; sin esa variable, Go la marca como omitida:
+
+```powershell
+Set-Location .\ms-historial
+$env:MS_HISTORIAL_TEST_DATABASE_URL = "postgres://unichat:unichat@localhost:5433/historial_db?sslmode=disable"
+go test -work ./repositories -run TestPostgresMessageRepositoryPersistsDeduplicatesAndPages
+```
 
 ## Pruebas iniciales
 
@@ -109,7 +131,7 @@ $joinKey = [guid]::NewGuid().ToString()
 Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/salas/estudio/unirse -Headers @{ 'Idempotency-Key' = $joinKey } -ContentType 'application/json' -Body '{"username":"ana"}'
 ```
 
-Los POST de registro de usuario, creación de sala y unión a sala requieren `Idempotency-Key`. Genera una clave nueva por operación lógica y reutiliza la misma clave si reintentas exactamente la misma petición. Redis conserva la respuesta durante 24 horas y la comparte entre instancias; cambiar el cuerpo o la ruta manteniendo la clave devuelve `409 Conflict`, y un reintento mientras la primera petición sigue en curso también recibe `409` con `Retry-After`. Si Redis no está disponible, el servicio responde `503` sin ejecutar el POST. Los usuarios se guardan en PostgreSQL (`usuarios_db`); los registros heredados de Redis DB 0 se importan al arrancar. Redis DB 1 guarda idempotencia, y Redis sigue atendiendo Pub/Sub y estado efímero. Redis mantiene AOF en el volumen `redis_data`; el servicio externo continúa deduplicando sus webhooks mediante `eventId`.
+Los POST de registro de usuario, creación de sala y unión a sala requieren `Idempotency-Key`. Genera una clave nueva por operación lógica y reutiliza la misma clave si reintentas exactamente la misma petición. Redis conserva la respuesta durante 24 horas y la comparte entre instancias; cambiar el cuerpo o la ruta manteniendo la clave devuelve `409 Conflict`, y un reintento mientras la primera petición sigue en curso también recibe `409` con `Retry-After`. Si Redis no está disponible, el servicio responde `503` sin ejecutar el POST. Los usuarios, salas y mensajes de historial se guardan en sus bases PostgreSQL (`usuarios_db`, `salas_db`, `historial_db`); los registros heredados de Redis DB 0 se importan al arrancar. Redis DB 1 guarda idempotencia, y Redis sigue atendiendo Pub/Sub y estado efímero. Redis mantiene AOF en el volumen `redis_data`; el servicio externo continúa deduplicando sus webhooks mediante `eventId`.
 
 Para verificar automáticamente registro compartido entre solicitudes, salas, notificaciones, WebSocket, reintentos idempotentes y llegada del mensaje al historial, ejecuta desde PowerShell con Compose actualizado:
 
@@ -117,7 +139,7 @@ Para verificar automáticamente registro compartido entre solicitudes, salas, no
 .\docker\smoke-test.ps1
 ```
 
-El script crea usuarios y una sala de prueba con nombres aleatorios, conecta dos clientes WebSocket, reenvía el mismo `clientMessageId` y comprueba la entrega entre conexiones y un único registro en historial. Los nombres de prueba quedan en PostgreSQL (`usuarios_db`), la sala en `salas_db` y el historial de prueba permanece en memoria.
+El script crea usuarios y una sala de prueba con nombres aleatorios, conecta dos clientes WebSocket, reenvía el mismo `clientMessageId` y comprueba la entrega entre conexiones y un único registro en historial. Los nombres de prueba quedan en PostgreSQL (`usuarios_db`), la sala en `salas_db` y el historial en `historial_db`.
 
 ## Estado de implementación
 
@@ -125,7 +147,7 @@ La aplicación tiene un cliente web funcional servido por HAProxy; registro, cre
 
 El servidor de chat publica eventos JSON persistentes en el exchange durable `chat.events`, confirma su publicación en RabbitMQ y reenvía los mensajes por Redis Pub/Sub. Los `clientMessageId` se guardan en Redis por 24 horas y reutilizan el mismo `eventId`; una repetición de un mensaje ya publicado no vuelve a publicarlo ni a difundirlo. La reserva pendiente se conserva para poder reintentar si RabbitMQ rechaza la publicación inicial.
 
-El registro de usuarios está compartido por ambas instancias mediante PostgreSQL (`usuarios_db`) y el middleware de idempotencia usa Redis DB 1. Al iniciar, los registros heredados de Redis DB 0 se importan de forma idempotente a PostgreSQL; las nuevas altas se escriben directamente allí. Redis mantiene AOF en el volumen `redis_data` y sigue en uso para Pub/Sub y estado efímero del chat. Las salas y sus miembros se guardan en `salas_db`; el historial y los eventos recibidos por `sistema-externo` siguen en memoria. Telegram requiere credenciales de bot y grupo configuradas solo en `.env`.
+El registro de usuarios está compartido por ambas instancias mediante PostgreSQL (`usuarios_db`) y el middleware de idempotencia usa Redis DB 1. Al iniciar, los registros heredados de Redis DB 0 se importan de forma idempotente a PostgreSQL; las nuevas altas se escriben directamente allí. Redis mantiene AOF en el volumen `redis_data` y sigue en uso para Pub/Sub y estado efímero del chat. Las salas y sus miembros se guardan en `salas_db`; el historial se guarda en `historial_db`, con deduplicación por `eventId` y ACK de RabbitMQ después de persistir. El receptor `sistema-externo` sigue guardando eventos en memoria. La moderación Gemini es opcional y *fail-open*; Telegram requiere credenciales de bot y grupo configuradas solo en `.env`.
 
 El Compose completo define 17 contenedores, incluido PostgreSQL. La prueba automatizada `docker/smoke-test.ps1` recorre registro, creación y unión, abre dos WebSockets, reenvía el mismo `clientMessageId` y verifica la entrega y deduplicación en historial. Se ejecutó contra un proyecto Compose aislado con puertos propios: pasaron el registro compartido entre ambas réplicas, WebSocket, idempotencia, historial y entrega del webhook; también se probó registro/creación/envío desde navegador. El stack de prueba se retiró y el Compose de desarrollo quedó intacto. Esto valida el flujo entre dos conexiones, pero todavía no reemplaza la prueba de detener una instancia específica durante una sesión.
 
@@ -137,7 +159,7 @@ Las credenciales de RabbitMQ del Compose son solo para desarrollo local. No guar
 2. **Cristian — `chat-server/`:** revisar la implementación WebSocket/RabbitMQ integrada y ejecutar la prueba pendiente de detener una instancia mientras hay clientes conectados; confirmar su salida de Consul, la reconexión y la entrega posterior.
 3. **Jonatan — `ms-usuarios/`, `ms-salas/`:** ambos servicios ya persisten en sus bases PostgreSQL (`usuarios_db`, `salas_db`). Redis DB 1 permanece para idempotencia y Redis Pub/Sub para el chat.
 4. **Sergio — `ms-historial/`, `worker-notificaciones/`, `sistema-externo/`, `web-client/`:** revisar el cliente web integrado y cerrar la prueba de Telegram con credenciales locales. El cliente es un prototipo funcional que puede pulirse visualmente.
-5. **Equipo:** coordinar cualquier ajuste de contrato entre ramas; publicación de eventos y entrega a historial/webhook ya se comprobaron en el smoke test. Definir persistencia para historial y webhook antes de afirmar tolerancia a reinicios.
+5. **Equipo:** coordinar cualquier ajuste de contrato entre ramas; publicación de eventos y entrega a historial/webhook ya se comprobaron en el smoke test. El historial ahora persiste en PostgreSQL; el receptor local `sistema-externo` aún es volátil. Validar moderación con una clave local de Gemini y mensajes sintéticos.
 
 Para ensayar la caída sin tocar el Compose de desarrollo, crea un proyecto aislado con puertos propios:
 
@@ -151,4 +173,4 @@ docker compose -p unichat-reconnect up --build -d
 
 Abre <http://localhost:18081>, conecta una sala y detén solo una instancia con `docker compose -p unichat-reconnect stop chat-server-1`. Comprueba si la conexión se marca desconectada y espera a que Consul la quite de las instancias sanas (`http://localhost:18500/v1/health/service/chat-server?passing`). Envía un mensaje nuevo; si el WebSocket se cerró, vuelve a seleccionar la sala y confirma el estado “En vivo”. Repite con las otras instancias si la conexión activa no estaba en la detenida. Reinicia el servicio con `docker compose -p unichat-reconnect start chat-server-1`. Al acabar, limpia únicamente ese stack con `docker compose -p unichat-reconnect down -v`.
 
-La moderación automática con Gemini u otro proveedor no está implementada. Antes de enviar mensajes de usuarios a un tercero, el equipo debe acordar privacidad/consentimiento, proveedor y secreto local, falsos positivos y comportamiento ante fallos. Si se aprueba, la revisión debe ocurrir en `chat-server` antes de difundir o publicar el evento; el worker sería demasiado tarde.
+La moderación Gemini está integrada en `chat-server` antes de RabbitMQ y del broadcast. La prueba en vivo requiere una clave local en `.env`; no registres ni compartas esa clave. Las pruebas automatizadas usan mensajes sintéticos y no llaman a Google.

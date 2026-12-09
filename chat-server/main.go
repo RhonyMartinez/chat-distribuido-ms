@@ -48,12 +48,21 @@ func main() {
 		log.Fatalf("ROOMS_SERVICE_URL inválida: %v", err)
 	}
 	hub := services.NewRedisHub(redisClient)
+	var moderator services.MessageModerator
+	geminiModerator := services.NewGeminiModerator(os.Getenv("GEMINI_API_KEY"), env("GEMINI_MODEL", "gemini-4-neon"))
+	if geminiModerator.Enabled() {
+		log.Printf("Gemini moderation enabled model=%s", env("GEMINI_MODEL", "gemini-4-neon"))
+		moderator = geminiModerator
+	} else {
+		log.Printf("Gemini moderation disabled; messages use fail-open behavior")
+	}
 	chatService := services.NewChatService(
 		roomClient,
 		publisher,
 		hub,
 		repositories.NewMessageKeyStore(redisClient),
 		instanceID,
+		moderator,
 	)
 	controller := controllers.NewChatController(chatService, hub, instanceID)
 

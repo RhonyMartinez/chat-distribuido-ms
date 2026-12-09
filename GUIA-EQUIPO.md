@@ -23,7 +23,7 @@ Cada persona puede organizar internamente su módulo con el patrón `controllers
 - Cada servicio tiene su propio `go.mod` y `go.sum`: su responsable gestiona sus dependencias ahí. `go.work` es compartido y lo modifica Rhony solo cuando se agrega o elimina un módulo.
 - No cambien los prefijos de ruta acordados: `/api/usuarios`, `/api/salas`, `/api/historial` y `/ws`. Coordinen primero cualquier cambio de contrato JSON.
 - El evento de `chat.events` es JSON: `eventId`, `sala`, `usuario`, `mensaje`, `fecha` y `notificar`. La entrega es persistente; `eventId` se mantiene ante reintentos y se usa para deduplicar en historial/sistema externo. `notificar` proviene de `notificationsActive` de la sala.
-- PostgreSQL tiene una base lógica por servicio: `salas_db` ya es usada por `ms-salas` y `usuarios_db` por ambas réplicas de `ms-usuarios`. Al iniciar, `ms-usuarios` importa de forma idempotente los registros existentes bajo `users:username:*` en Redis DB 0. Redis DB 0 sigue disponible para datos efímeros del chat; DB 1 conserva respuestas de idempotencia HTTP y AOF está habilitado. Historial y eventos de `sistema-externo` siguen en memoria y se pierden al reiniciar esos servicios.
+- PostgreSQL tiene una base lógica por servicio: `salas_db`, `usuarios_db` y `historial_db`. Al iniciar, `ms-usuarios` importa de forma idempotente los registros existentes bajo `users:username:*` en Redis DB 0. Redis DB 0 sigue disponible para datos efímeros del chat; DB 1 conserva respuestas de idempotencia HTTP y AOF está habilitado. `ms-historial` persiste por `eventId` y solo confirma RabbitMQ después de guardar; `sistema-externo` mantiene su lista de eventos en memoria y puede reenviar eventos nuevos a Discord si se configura `DISCORD_WEBHOOK_URL`. Si Discord falla, responde con error para que el worker reintente y use la DLQ si agota los intentos.
 - En WebSocket, el cliente envía `{"type":"message","message":"...","clientMessageId":"uuid"}`. Debe conservar el mismo `clientMessageId` si reintenta el mismo envío; la clave no se debe reutilizar con contenido distinto.
 
 ## Integración reciente de `chat-server`
@@ -33,6 +33,8 @@ La fuente de verdad integrada es `controllers/chat_controller.go` + `services/ch
 Al sincronizar la rama de Cristian aparecieron otra implementación WebSocket y otro cliente Redis (`tipo`/`mensaje`, `ChatHub`/`RedisBroker`). No se dejaron como segundo flujo activo: no publicaban el mensaje a RabbitMQ, no aplicaban el mismo control de membresía/idempotencia y su contrato no coincidía con el cliente web. Mantener ambas rutas habría hecho ambiguo qué servicio es el válido. Si se propone cambiar el contrato, se acuerda primero con Sergio y Rhony y se actualizan juntos cliente, servidor, historial y worker.
 
 **Estado tras la integración:** publicación RabbitMQ y coordinación con historial/webhook están hechas y verificadas por el smoke test. La prueba pendiente de Cristian es detener una instancia con una sesión WebSocket activa, comprobar el estado de Consul y validar reconexión/failover. La web muestra desconexión y permite reconectar al volver a seleccionar la sala; no se afirma reconexión automática.
+
+**Moderación acordada:** `chat-server` puede enviar únicamente el texto de cada mensaje a Gemini antes de publicar/difundir. La política conservadora bloquea solo amenazas directas, acoso/insultos dirigidos y contenido sexual explícito; permite ambigüedades. Si falta `GEMINI_API_KEY` o el proveedor falla, se permite el mensaje (*fail-open*). El receptor local `sistema-externo` se conserva y no se sustituye por Gemini.
 
 ## Flujo de trabajo
 
@@ -62,10 +64,12 @@ go run .
 
 Consultar los pasos de ejecución y la prueba end-to-end en [`README.md`](./README.md). Ejecuten `.\docker\smoke-test.ps1` contra el Compose actualizado antes de integrar. No agreguen secretos de Telegram ni `.env` al repositorio.
 
+`docker/postgres/init.sql` solo corre al inicializar un volumen nuevo. Si el volumen PostgreSQL ya existía, creen `historial_db` una vez con el comando documentado en el README; no eliminen el volumen para aplicar este cambio.
+
 ## Pendientes de integración
 
 1. **Cristian:** hacer y reportar la prueba real de detener una réplica de chat con una conexión activa, esperar la baja de salud en Consul, verificar el failover de mensajes y reabrir el WebSocket.
 2. **Rhony:** repetir `.\docker\smoke-test.ps1` si se modifica gateway, HAProxy, Compose o contratos; hacerlo en un proyecto y puertos aislados para no parar el stack del equipo.
 3. **Sergio:** probar Telegram con un bot/grupo de prueba y secretos locales en `.env`; confirmar que historial y webhook reciben el mismo `eventId`. No compartir el token en el repositorio ni en el chat grupal.
-4. **Jonatan/equipo:** migrar usuarios a `usuarios_db` y verificar ambas réplicas. Sergio/equipo deben acordar la persistencia de historial y eventos externos; no describir servicios en memoria como altamente disponibles.
-5. Antes de integrar Gemini u otro moderador externo, acordar privacidad, falsos positivos y política ante fallos; la moderación debe preceder a RabbitMQ y al broadcast WebSocket.
+4. **Equipo:** probar la persistencia del historial reiniciando `ms-historial`; documentar que el receptor local `sistema-externo` sigue en memoria.
+5. **Equipo:** probar la moderación con una clave local Gemini y mensajes sintéticos; revisar falsos positivos. No enviar claves ni mensajes privados en logs o repositorio.

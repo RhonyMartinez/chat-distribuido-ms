@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"log"
 	"net/http"
 	"strconv"
 
@@ -47,7 +48,12 @@ func (h *HistoryController) List(c *gin.Context) {
 	}
 
 	room := c.Param("sala")
-	messages, total := h.service.Page(room, page, limit)
+	messages, total, err := h.service.Page(c.Request.Context(), room, page, limit)
+	if err != nil {
+		log.Printf("history query failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "history service unavailable"})
+		return
+	}
 	totalPages := 0
 	if total > 0 {
 		totalPages = (total + limit - 1) / limit

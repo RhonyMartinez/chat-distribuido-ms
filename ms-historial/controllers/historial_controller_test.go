@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,11 +24,14 @@ type decodedHistoryResponse struct {
 	Mensajes     []entities.Message `json:"mensajes"`
 }
 
-func newHistoryTestRouter(count int) *gin.Engine {
+func newHistoryTestRouter(t *testing.T, count int) *gin.Engine {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	repository := repositories.NewMemoryMessageRepository()
 	for i := 1; i <= count; i++ {
-		repository.Save(entities.Message{EventID: fmt.Sprintf("evt-%03d", i), Sala: "general"})
+		if _, err := repository.Save(context.Background(), entities.Message{EventID: fmt.Sprintf("evt-%03d", i), Sala: "general"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	router := gin.New()
 	NewHistoryController(services.NewHistoryService(repository)).RegisterRoutes(router)
@@ -41,7 +45,7 @@ func requestHistory(router http.Handler, target string) *httptest.ResponseRecord
 }
 
 func TestHistoryControllerPaginationRoute(t *testing.T) {
-	router := newHistoryTestRouter(120)
+	router := newHistoryTestRouter(t, 120)
 	response := requestHistory(router, "/api/historial/general?pagina=1&limite=2")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
@@ -59,7 +63,7 @@ func TestHistoryControllerPaginationRoute(t *testing.T) {
 }
 
 func TestHistoryControllerLimitIsCappedAt100(t *testing.T) {
-	response := requestHistory(newHistoryTestRouter(120), "/api/historial/general?limite=101")
+	response := requestHistory(newHistoryTestRouter(t, 120), "/api/historial/general?limite=101")
 	var result decodedHistoryResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatalf("decode response: %v", err)
@@ -70,7 +74,7 @@ func TestHistoryControllerLimitIsCappedAt100(t *testing.T) {
 }
 
 func TestHistoryControllerEmptyRoomReturnsEmptyArray(t *testing.T) {
-	response := requestHistory(newHistoryTestRouter(0), "/api/historial/desconocida")
+	response := requestHistory(newHistoryTestRouter(t, 0), "/api/historial/desconocida")
 	var result decodedHistoryResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatalf("decode response: %v", err)
@@ -87,7 +91,7 @@ func TestHistoryControllerRejectsInvalidQueryParameters(t *testing.T) {
 		"/api/historial/general?limite=nope",
 		"/api/historial/general?limite=-1",
 	} {
-		response := requestHistory(newHistoryTestRouter(0), target)
+		response := requestHistory(newHistoryTestRouter(t, 0), target)
 		if response.Code != http.StatusBadRequest {
 			t.Errorf("GET %s status = %d, want %d", target, response.Code, http.StatusBadRequest)
 		}

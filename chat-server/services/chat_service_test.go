@@ -75,6 +75,13 @@ func (f *fakeMessageKeyStore) Set(_ context.Context, key, value string, _ time.D
 	return nil
 }
 
+func (f *fakeMessageKeyStore) Delete(_ context.Context, key string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.values, key)
+	return nil
+}
+
 func TestSendMessagePublishesStableEventWithRoomPreference(t *testing.T) {
 	events := &fakeEventPublisher{}
 	realtime := &fakeRoomBroadcaster{}
@@ -86,6 +93,7 @@ func TestSendMessagePublishesStableEventWithRoomPreference(t *testing.T) {
 		realtime,
 		&fakeMessageKeyStore{},
 		"chat-server-2",
+		nil,
 	)
 
 	first, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "hola")
@@ -109,12 +117,14 @@ func TestSendMessagePublishesStableEventWithRoomPreference(t *testing.T) {
 
 func TestSendMessageRetryRepublishesWhenInitialPersistenceFailed(t *testing.T) {
 	publisher := &failOncePublisher{}
+	moderator := &fakeModerator{allowed: true}
 	service := NewChatService(
 		fakeRoomDirectory{room: entities.Room{ID: "general", Members: []string{"ana"}}},
 		publisher,
 		&fakeRoomBroadcaster{},
 		&fakeMessageKeyStore{},
 		"chat-server-1",
+		moderator,
 	)
 	if _, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "hola"); err == nil {
 		t.Fatal("first publish unexpectedly succeeded")
@@ -125,6 +135,9 @@ func TestSendMessageRetryRepublishesWhenInitialPersistenceFailed(t *testing.T) {
 	}
 	if len(publisher.events) != 2 || publisher.events[0].EventID != publisher.events[1].EventID || publisher.events[1] != retry {
 		t.Fatalf("retry did not reuse its reserved event: %#v", publisher.events)
+	}
+	if moderator.calls != 1 {
+		t.Fatalf("moderation calls = %d, want one call across publish retry", moderator.calls)
 	}
 }
 
@@ -148,6 +161,7 @@ func TestSendMessageRejectsKeyReuseWithDifferentContent(t *testing.T) {
 		&fakeRoomBroadcaster{},
 		&fakeMessageKeyStore{},
 		"chat-server-1",
+		nil,
 	)
 	if _, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "hola"); err != nil {
 		t.Fatal(err)
@@ -168,6 +182,7 @@ func TestSendMessageRequiresRoomMembership(t *testing.T) {
 		&fakeRoomBroadcaster{},
 		&fakeMessageKeyStore{},
 		"chat-server-1",
+		nil,
 	)
 	if _, err := service.SendMessage(context.Background(), "general", "luis", "client-msg-1", "hola"); !errors.Is(err, ErrNotRoomMember) {
 		t.Fatalf("non-member error = %v, want ErrNotRoomMember", err)
@@ -184,8 +199,86 @@ func TestRoomMapsMissingDirectoryRoom(t *testing.T) {
 		&fakeRoomBroadcaster{},
 		&fakeMessageKeyStore{},
 		"chat-server-1",
+		nil,
 	)
 	if _, err := service.Room(context.Background(), "missing", "ana"); !errors.Is(err, ErrRoomNotFound) {
 		t.Fatalf("missing room error = %v, want ErrRoomNotFound", err)
+	}
+}
+
+type fakeModerator struct {
+	allowed bool
+	err     error
+	calls   int
+}
+
+func (f *fakeModerator) Moderate(context.Context, string) (bool, error) {
+	f.calls++
+	return f.allowed, f.err
+}
+
+func TestSendMessageBlocksClearModerationRejectionBeforePublishing(t *testing.T) {
+	events := &fakeEventPublisher{}
+	realtime := &fakeRoomBroadcaster{}
+	keys := &fakeMessageKeyStore{}
+	moderator := &fakeModerator{allowed: false}
+	service := NewChatService(
+		fakeRoomDirectory{room: entities.Room{ID: "general", Members: []string{"ana"}}},
+		events,
+		realtime,
+		keys,
+		"chat-server-1",
+		moderator,
+	)
+
+	if _, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "mensaje sintético"); !errors.Is(err, ErrMessageBlocked) {
+		t.Fatalf("SendMessage error = %v, want ErrMessageBlocked", err)
+	}
+	if len(events.events) != 0 || len(realtime.messages) != 0 {
+		t.Fatalf("blocked message reached publisher/broadcaster: %d/%d", len(events.events), len(realtime.messages))
+	}
+	if moderator.calls != 1 || len(keys.values) != 0 {
+		t.Fatalf("moderation calls/reservations = %d/%d, want 1/0", moderator.calls, len(keys.values))
+	}
+}
+
+func TestSendMessageFailsOpenWhenModerationFails(t *testing.T) {
+	events := &fakeEventPublisher{}
+	realtime := &fakeRoomBroadcaster{}
+	moderator := &fakeModerator{err: errors.New("synthetic Gemini outage")}
+	service := NewChatService(
+		fakeRoomDirectory{room: entities.Room{ID: "general", Members: []string{"ana"}}},
+		events,
+		realtime,
+		&fakeMessageKeyStore{},
+		"chat-server-1",
+		moderator,
+	)
+
+	if _, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "mensaje sintético"); err != nil {
+		t.Fatalf("SendMessage error = %v, want fail-open success", err)
+	}
+	if len(events.events) != 1 || len(realtime.messages) != 1 {
+		t.Fatalf("fail-open message reached publisher/broadcaster %d/%d times, want once", len(events.events), len(realtime.messages))
+	}
+}
+
+func TestSendMessageDoesNotModeratePublishedIdempotentRetryAgain(t *testing.T) {
+	moderator := &fakeModerator{allowed: true}
+	service := NewChatService(
+		fakeRoomDirectory{room: entities.Room{ID: "general", Members: []string{"ana"}}},
+		&fakeEventPublisher{},
+		&fakeRoomBroadcaster{},
+		&fakeMessageKeyStore{},
+		"chat-server-1",
+		moderator,
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		if _, err := service.SendMessage(context.Background(), "general", "ana", "client-msg-1", "mensaje sintético"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if moderator.calls != 1 {
+		t.Fatalf("moderation calls = %d, want one call for the first publish", moderator.calls)
 	}
 }

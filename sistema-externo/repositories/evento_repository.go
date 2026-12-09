@@ -27,6 +27,13 @@ func (r *MemoryEventRepository) Save(event entities.Event) bool {
 	return true
 }
 
+func (r *MemoryEventRepository) Exists(eventID string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, exists := r.seen[eventID]
+	return exists
+}
+
 func (r *MemoryEventRepository) List() []entities.Event {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

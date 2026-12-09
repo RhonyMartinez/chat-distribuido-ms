@@ -3,6 +3,7 @@ package controllers
 import (
 	"bytes"
 	"html/template"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -63,7 +64,12 @@ func (h *WebhookController) Receive(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "eventId is required"})
 		return
 	}
-	created := h.service.Receive(request)
+	created, err := h.service.Receive(c.Request.Context(), request)
+	if err != nil {
+		log.Printf("Discord delivery failed eventId=%q: %v", request.EventID, err)
+		c.JSON(http.StatusBadGateway, gin.H{"error": "external delivery failed"})
+		return
+	}
 	c.JSON(http.StatusAccepted, dto.WebhookResponse{EventID: request.EventID, Duplicate: !created})
 }
 

@@ -1,7 +1,9 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,10 +18,20 @@ import (
 )
 
 func newTestRouter() *gin.Engine {
+	return newTestRouterWithNotifier(nil)
+}
+
+func newTestRouterWithNotifier(notifier services.EventNotifier) *gin.Engine {
 	router := gin.New()
-	service := services.NewWebhookService(repositories.NewMemoryEventRepository())
+	service := services.NewWebhookService(repositories.NewMemoryEventRepository(), notifier)
 	NewWebhookController(service).RegisterRoutes(router)
 	return router
+}
+
+type failingNotifier struct{}
+
+func (failingNotifier) Send(context.Context, entities.Event) error {
+	return errors.New("Discord delivery failed")
 }
 
 func postEvent(router http.Handler, body string) *httptest.ResponseRecorder {
@@ -131,6 +143,13 @@ func TestReceiveInvalidJSONReturnsBadRequest(t *testing.T) {
 	response := postEvent(newTestRouter(), `{"eventId":`)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusBadRequest)
+	}
+}
+
+func TestReceiveDiscordFailureReturnsRetryableStatus(t *testing.T) {
+	response := postEvent(newTestRouterWithNotifier(failingNotifier{}), `{"eventId":"evt-discord-failed"}`)
+	if response.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusBadGateway)
 	}
 }
 
