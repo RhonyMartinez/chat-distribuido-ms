@@ -152,6 +152,10 @@ func (h *ChatController) Connect(c *gin.Context) {
 		}
 		switch incoming.Type {
 		case "heartbeat":
+			select {
+			case outbound <- []byte(`{"type":"heartbeat_ack"}`):
+			case <-writerDone:
+			}
 		case "typing":
 			if !lastTyping.IsZero() && time.Since(lastTyping) < time.Second {
 				continue

@@ -8,6 +8,8 @@ const state = {
   historyLoading: false,
   socket: null,
   heartbeat: null,
+  reconnectTimer: null,
+  reconnectAttempt: 0,
   sessionHeartbeat: null,
   typingTimer: null,
   toastTimer: null,
@@ -404,6 +406,33 @@ function appendHistoryEvent(event) {
   $("#message-list").scrollTop = $("#message-list").scrollHeight;
 }
 
+async function syncRecentHistory(roomID, socket) {
+  try {
+    const result = await api(`/api/historial/${encodeURIComponent(roomID)}?pagina=1&limite=50`);
+    if (state.socket !== socket || state.activeRoom?.id !== roomID) return;
+
+    const list = $("#message-list");
+    const wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+    for (const event of result.mensajes || []) {
+      if (hasRenderedEvent(event.eventId)) continue;
+      const item = createHistoryEvent(event);
+      const eventTime = Date.parse(event.fecha);
+      const next = [...list.children].find((existing) => {
+        const existingTime = Date.parse(existing.dataset.fecha);
+        return Number.isFinite(eventTime) && Number.isFinite(existingTime) && existingTime > eventTime;
+      });
+      list.insertBefore(item, next || null);
+    }
+    if (wasAtBottom) list.scrollTop = list.scrollHeight;
+  } catch (error) {
+    showToast(error.message || "No se pudo sincronizar el historial de la sala.");
+  }
+}
+
+function hasRenderedEvent(eventID) {
+  return Boolean(eventID) && [...$("#message-list").children].some((item) => item.dataset.eventId === eventID);
+}
+
 function createHistoryEvent(event) {
   if (event.tipo === "entrada" || event.tipo === "salida") {
     return createRoomActivity(event);
@@ -412,6 +441,7 @@ function createHistoryEvent(event) {
 }
 
 function appendRoomActivity(event) {
+  if (hasRenderedEvent(event.eventId)) return;
   const item = createRoomActivity(event);
   const list = $("#message-list");
   list.append(item);
@@ -426,26 +456,61 @@ function createRoomActivity(event) {
     : date.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
   const item = document.createElement("div");
   item.className = "system-message room-activity";
+  item.dataset.eventId = event.eventId || "";
+  item.dataset.fecha = event.fecha || "";
   item.textContent = `${event.usuario || "Un usuario"} ${action}${time ? ` · ${time}` : ""}`;
   return item;
 }
 
 function connectSocket(room) {
   disconnectSocket();
+  state.reconnectAttempt = 0;
+  openRoomSocket(room);
+}
+
+function openRoomSocket(room) {
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const query = new URLSearchParams({ usuario: state.username, sala: room.id });
   const socket = new WebSocket(`${protocol}//${location.host}/ws?${query}`);
   state.socket = socket;
-  socket.addEventListener("open", () => {
-    setConnection("En vivo", "connected");
+  let lastHeartbeatAck = Date.now();
+  let lastHeartbeatSent = 0;
+  const sendHeartbeat = () => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    lastHeartbeatSent = Date.now();
     socket.send(JSON.stringify({ type: "heartbeat" }));
+  };
+  socket.addEventListener("open", () => {
+    if (state.socket !== socket || state.activeRoom?.id !== room.id) {
+      socket.close();
+      return;
+    }
+    const reconnected = state.reconnectAttempt > 0;
+    state.reconnectAttempt = 0;
+    setConnection("En vivo", "connected");
+    sendHeartbeat();
     state.heartbeat = setInterval(() => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "heartbeat" }));
-    }, 10000);
+      if (socket.readyState !== WebSocket.OPEN) return;
+      const now = Date.now();
+      if (now - lastHeartbeatAck > 30000) {
+        clearInterval(state.heartbeat);
+        state.heartbeat = null;
+        scheduleSocketReconnect(room, socket);
+        socket.close();
+        return;
+      }
+      if (now - lastHeartbeatSent >= 10000) sendHeartbeat();
+    }, 5000);
+    if (reconnected) void syncRecentHistory(room.id, socket);
   });
   socket.addEventListener("message", (event) => {
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
+    if (state.socket !== socket || state.activeRoom?.id !== room.id) return;
+    if (message.type === "heartbeat_ack") {
+      lastHeartbeatAck = Date.now();
+      return;
+    }
     if (message.type === "message") appendMessage(message);
     if (message.type === "activity") appendRoomActivity(message);
     if (message.type === "presence" && state.socket === socket && state.activeRoom?.id === message.sala) {
@@ -461,17 +526,37 @@ function connectSocket(room) {
   socket.addEventListener("close", () => {
     if (state.socket === socket) {
       clearInterval(state.heartbeat);
-      setConnection("Desconectado", "error");
+      state.heartbeat = null;
+      scheduleSocketReconnect(room, socket);
     }
   });
-  socket.addEventListener("error", () => setConnection("Error de conexión", "error"));
+  socket.addEventListener("error", () => {
+    if (state.socket === socket) setConnection("Reconectando…", "error");
+  });
+}
+
+function scheduleSocketReconnect(room, socket) {
+  if (state.reconnectTimer || state.socket !== socket || state.activeRoom?.id !== room.id || !state.username) return;
+  const delay = Math.min(1000 * (2 ** state.reconnectAttempt), 15000);
+  state.reconnectAttempt += 1;
+  setConnection("Reconectando…", "error");
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = null;
+    if (state.socket !== socket || state.activeRoom?.id !== room.id || !state.username) return;
+    openRoomSocket(room);
+  }, delay);
 }
 
 function disconnectSocket() {
   clearInterval(state.heartbeat);
+  state.heartbeat = null;
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
+  state.reconnectAttempt = 0;
   if (state.socket) {
-    state.socket.close();
+    const socket = state.socket;
     state.socket = null;
+    socket.close();
   }
 }
 
@@ -486,6 +571,7 @@ function renderPresence(onlineUsers) {
 }
 
 function appendMessage(message) {
+  if (hasRenderedEvent(message.eventId)) return;
   const item = createMessage(message);
   const list = $("#message-list");
   list.append(item);
@@ -495,6 +581,8 @@ function appendMessage(message) {
 function createMessage(message) {
   const item = document.createElement("article");
   item.className = "message";
+  item.dataset.eventId = message.eventId || "";
+  item.dataset.fecha = message.fecha || "";
   const avatar = document.createElement("div");
   avatar.className = "message-avatar";
   avatar.textContent = escapeInitial(message.usuario || "?");
@@ -522,7 +610,7 @@ $("#message-form").addEventListener("submit", (event) => {
   const message = input.value.trim();
   if (!message) return;
   if (!state.socket || state.socket.readyState !== WebSocket.OPEN) {
-    showToast("El chat está desconectado. Selecciona de nuevo la sala.");
+    showToast("El chat se está reconectando. Espera a que vuelva a estar en vivo para enviar.");
     return;
   }
   state.socket.send(JSON.stringify({ type: "message", message, clientMessageId: idempotencyKey() }));
