@@ -67,6 +67,22 @@ async function releaseUserSession(username) {
   });
 }
 
+function releaseUserSessionOnPageHide(username) {
+  const sessionID = sessionStorage.getItem("unichat.sessionId");
+  if (!username || !sessionID) return;
+
+  fetch(userSessionPath(username), {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionId: sessionID }),
+    keepalive: true,
+  }).then((response) => {
+    if (!response.ok) console.error(`Session release failed (${response.status}).`);
+  }).catch((error) => {
+    console.error("Session release failed during page exit.", error);
+  });
+}
+
 function showToast(message) {
   const toast = $("#toast");
   toast.textContent = message;
@@ -198,6 +214,14 @@ $("#logout").addEventListener("click", async () => {
       showToast(error.message || "No se pudo liberar la sesión; expirará automáticamente.");
     }
   }
+});
+
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
+  const username = state.username;
+  stopSessionHeartbeat();
+  disconnectSocket();
+  releaseUserSessionOnPageHide(username);
 });
 
 $("#new-room-toggle").addEventListener("click", () => {
@@ -424,7 +448,9 @@ function connectSocket(room) {
     try { message = JSON.parse(event.data); } catch { return; }
     if (message.type === "message") appendMessage(message);
     if (message.type === "activity") appendRoomActivity(message);
-    if (message.type === "presence") renderPresence(message.usuarios || []);
+    if (message.type === "presence" && state.socket === socket && state.activeRoom?.id === message.sala) {
+      renderPresence(message.usuarios || []);
+    }
     if (message.type === "typing" && message.usuario !== state.username) {
       $("#typing-indicator").textContent = `${message.usuario} está escribiendo…`;
       clearTimeout(state.typingTimer);

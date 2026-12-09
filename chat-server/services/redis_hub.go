@@ -40,20 +40,6 @@ func (h *RedisHub) Publish(ctx context.Context, room string, payload []byte) err
 	return nil
 }
 
-func (h *RedisHub) MarkOnline(ctx context.Context, username, instanceID string) error {
-	if err := h.client.Set(ctx, presenceKey(username), instanceID, PresenceTTL).Err(); err != nil {
-		return fmt.Errorf("refresh user presence: %w", err)
-	}
-	return nil
-}
-
-func (h *RedisHub) MarkOffline(ctx context.Context, username string) error {
-	if err := h.client.Del(ctx, presenceKey(username)).Err(); err != nil {
-		return fmt.Errorf("remove user presence: %w", err)
-	}
-	return nil
-}
-
 func (h *RedisHub) OnlineMembers(ctx context.Context, members []string) ([]string, error) {
 	if len(members) == 0 {
 		return []string{}, nil
@@ -76,6 +62,14 @@ func (h *RedisHub) OnlineMembers(ctx context.Context, members []string) ([]strin
 }
 
 func (h *RedisHub) PublishPresenceIfChanged(ctx context.Context, room string, members []string) error {
+	return h.publishPresence(ctx, room, members, false)
+}
+
+func (h *RedisHub) PublishPresence(ctx context.Context, room string, members []string) error {
+	return h.publishPresence(ctx, room, members, true)
+}
+
+func (h *RedisHub) publishPresence(ctx context.Context, room string, members []string, force bool) error {
 	roomMembersKey := presenceRoomMembersKey(room)
 	if len(members) > 0 {
 		memberValues := make([]interface{}, len(members))
@@ -108,9 +102,13 @@ func (h *RedisHub) PublishPresenceIfChanged(ctx context.Context, room string, me
 		return fmt.Errorf("encode room presence event: %w", err)
 	}
 
+	forcePublish := "0"
+	if force {
+		forcePublish = "1"
+	}
 	const script = `
 local previous = redis.call("GET", KEYS[1])
-if previous == ARGV[1] then
+if previous == ARGV[1] and ARGV[5] ~= "1" then
   redis.call("EXPIRE", KEYS[1], ARGV[2])
   return 0
 end
@@ -126,6 +124,7 @@ return 1
 		int(PresenceTTL.Seconds()),
 		roomChannel(room),
 		string(payload),
+		forcePublish,
 	).Err(); err != nil {
 		return fmt.Errorf("publish changed room presence: %w", err)
 	}

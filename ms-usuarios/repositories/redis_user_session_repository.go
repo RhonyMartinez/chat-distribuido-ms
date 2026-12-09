@@ -15,12 +15,13 @@ if current and current ~= ARGV[1] then
 	return 0
 end
 redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
+redis.call("SET", KEYS[2], "online", "EX", ARGV[2])
 return 1
 `)
 
 var releaseUserSessionScript = redis.NewScript(`
 if redis.call("GET", KEYS[1]) == ARGV[1] then
-	return redis.call("DEL", KEYS[1])
+	return redis.call("DEL", KEYS[1], KEYS[2])
 end
 return 0
 `)
@@ -37,7 +38,7 @@ func (r *RedisUserSessionRepository) Claim(ctx context.Context, username, sessio
 	result, err := claimUserSessionScript.Run(
 		ctx,
 		r.client,
-		[]string{userSessionKey(username)},
+		[]string{userSessionKey(username), userPresenceKey(username)},
 		sessionID,
 		int64(userSessionTTL/time.Second),
 	).Int()
@@ -51,11 +52,15 @@ func (r *RedisUserSessionRepository) Release(ctx context.Context, username, sess
 	return releaseUserSessionScript.Run(
 		ctx,
 		r.client,
-		[]string{userSessionKey(username)},
+		[]string{userSessionKey(username), userPresenceKey(username)},
 		sessionID,
 	).Err()
 }
 
 func userSessionKey(username string) string {
 	return "ms-usuarios:active-session:" + username
+}
+
+func userPresenceKey(username string) string {
+	return "presence:" + username
 }

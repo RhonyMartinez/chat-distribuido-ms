@@ -96,15 +96,6 @@ func (h *ChatController) Connect(c *gin.Context) {
 	}
 
 	connectionContext, cancel := context.WithCancel(ctx)
-	if err := h.hub.MarkOnline(connectionContext, username, h.instance); err != nil {
-		cancel()
-		subscription.Close()
-		if writeErr := connection.WriteJSON(outgoingFrame{Type: "error", Message: "presence service unavailable"}); writeErr != nil {
-			log.Printf("instance=%s could not report presence failure: %v", h.instance, writeErr)
-		}
-		connection.Close()
-		return
-	}
 	log.Printf("instance=%s websocket connected username=%q room=%q", h.instance, username, roomID)
 
 	outbound := make(chan []byte, 32)
@@ -119,9 +110,6 @@ func (h *ChatController) Connect(c *gin.Context) {
 
 		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		if err := h.hub.MarkOffline(cleanupContext, username); err != nil {
-			log.Printf("instance=%s presence cleanup failed: %v", h.instance, err)
-		}
 		if err := h.broadcastPresence(cleanupContext, roomID, room.Members); err != nil {
 			log.Printf("instance=%s presence broadcast failed: %v", h.instance, err)
 		}
@@ -136,7 +124,7 @@ func (h *ChatController) Connect(c *gin.Context) {
 	}
 	activityCancel()
 
-	if err := h.broadcastPresence(connectionContext, roomID, room.Members); err != nil {
+	if err := h.hub.PublishPresence(connectionContext, roomID, room.Members); err != nil {
 		log.Printf("instance=%s presence broadcast failed: %v", h.instance, err)
 	}
 	connection.SetReadLimit(8 << 10)
@@ -164,9 +152,6 @@ func (h *ChatController) Connect(c *gin.Context) {
 		}
 		switch incoming.Type {
 		case "heartbeat":
-			if err := h.hub.MarkOnline(connectionContext, username, h.instance); err != nil {
-				h.enqueueError(outbound, writerDone, "presence update failed", "")
-			}
 		case "typing":
 			if !lastTyping.IsZero() && time.Since(lastTyping) < time.Second {
 				continue

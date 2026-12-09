@@ -5,7 +5,7 @@
 | Requisito | Estado | Dónde está implementado |
 |---|---|---|
 | HU-03: mensajes entre instancias con Redis Pub/Sub | Implementado y probado: los logs mostraron una instancia publicadora y otra receptora para el mismo `eventId`. | [redis_hub.go](./chat-server/services/redis_hub.go), [chat_service.go](./chat-server/services/chat_service.go), [chat_controller.go](./chat-server/controllers/chat_controller.go) |
-| HU-04: presencia con TTL de 30 s | Implementado. Redis guarda el ID de instancia en `presence:{usuario}` y el heartbeat renueva el TTL. Conexiones activas combinan los miembros observados, revisan presencia cada segundo y publican cambios al vencer una clave. | [redis_hub.go](./chat-server/services/redis_hub.go), [chat_controller.go](./chat-server/controllers/chat_controller.go), [app.js](./web-client/app.js) |
+| HU-04: presencia con TTL de 30 s | La sesión de usuario crea y renueva `presence:{usuario}` al iniciar sesión y la elimina al cerrar sesión. Los chat-server leen ese estado y lo notifican a las salas activas. | [redis_user_session_repository.go](./ms-usuarios/repositories/redis_user_session_repository.go), [usuario_controller.go](./ms-usuarios/controllers/usuario_controller.go), [redis_hub.go](./chat-server/services/redis_hub.go), [chat_controller.go](./chat-server/controllers/chat_controller.go), [app.js](./web-client/app.js) |
 | HU-05: indicador escribiendo con TTL de 3 s | Implementado. La clave se renueva al escribir; el cliente oculta el indicador si no recibe otra actualización. | [redis_hub.go](./chat-server/services/redis_hub.go), [chat_controller.go](./chat-server/controllers/chat_controller.go), [app.js](./web-client/app.js) |
 | HU-06: historial paginado de 50 | Implementado en API y cliente. La interfaz carga 50 eventos recientes y ofrece páginas anteriores. | [historial_controller.go](./ms-historial/controllers/historial_controller.go), [postgres_message_repository.go](./ms-historial/repositories/postgres_message_repository.go), [app.js](./web-client/app.js), [index.html](./web-client/index.html) |
 | HU-08: worker envía `POST /webhook` | Implementado. El worker consume `q.notificaciones` y envía el evento al URL interno del sistema externo. | [rabbitmq_consumer.go](./worker-notificaciones/services/rabbitmq_consumer.go), [webhook_processor.go](./worker-notificaciones/services/webhook_processor.go), [docker-compose.yml](./docker-compose.yml) |
@@ -14,16 +14,16 @@
 
 ## Cómo se conectan los usuarios a los chat-server
 
-El cliente abre un WebSocket en `/ws`. HAProxy deriva esa ruta a un API Gateway; ese Gateway pide a su balanceador de Consul una instancia sana de `chat-server`. La conexión WebSocket permanece atendida por la instancia elegida mientras siga abierta; no se asigna al usuario a un servidor de forma permanente.
+El cliente abre un WebSocket en `/ws` al entrar a una sala. HAProxy deriva esa ruta a un API Gateway; ese Gateway pide a su balanceador de Consul una instancia sana de `chat-server`. La conexión WebSocket permanece atendida por la instancia elegida mientras siga abierta; no se asigna al usuario a un servidor de forma permanente.
 
-Al conectar, cada `chat-server` guarda el nombre de usuario como clave Redis `presence:{usuario}` y el valor es su `INSTANCE_ID`, por ejemplo `chat-server-2`. La clave caduca a los 30 segundos y el heartbeat del WebSocket la renueva cada 10 segundos. Para observarla:
+La presencia representa que el usuario tiene una sesión iniciada, aunque todavía no haya abierto una sala. Al reclamar la sesión, `ms-usuarios` establece `presence:{usuario}` con valor `online` y TTL de 30 segundos; el heartbeat HTTP de la sesión la renueva cada 10 segundos. Al cerrar sesión, el mismo propietario elimina atómicamente el arrendamiento y la presencia. Si el navegador se cierra abruptamente, ambas claves expiran por TTL. Los `chat-server` no escriben ni eliminan esta clave: cada conexión de sala consulta la presencia de sus integrantes y difunde los cambios detectados, incluso si quien inicia sesión aún no entró a una sala. Además, publica una instantánea inicial completa al conectar cada WebSocket; así, una vista recién abierta conoce la presencia actual aunque no haya ocurrido un cambio nuevo. Para observarla:
 
 ```powershell
 docker compose exec redis redis-cli GET "presence:ana"
 docker compose exec redis redis-cli TTL "presence:ana"
 ```
 
-Reemplaza `ana` por el usuario conectado. Si la clave ya expiró, `GET` devuelve vacío y `TTL` devuelve `-2`.
+Reemplaza `ana` por el usuario conectado. Debe devolver `online` y un TTL entre 1 y 30. Al cerrar sesión, la clave se elimina (`TTL -2`). La clave `ms-usuarios:active-session:ana` usa el mismo TTL y evita que una sesión diferente borre la presencia del propietario actual.
 
 ## Dónde aparecen los canales Redis
 
@@ -47,7 +47,8 @@ El suscriptor de diagnóstico recibe los eventos, pero no los consume de forma e
 
 | Clave | Valor | TTL | Comportamiento |
 |---|---|---:|---|
-| `presence:{usuario}` | ID de instancia, por ejemplo `chat-server-2` | 30 s | Heartbeat cada 10 s. Si vence, las conexiones que siguen activas detectan el cambio y publican la lista de presencia actualizada. Redis mantiene el conjunto temporal `presence:room-members:{sala}` para evitar que una lista de miembros antigua revierta el estado. |
+| `ms-usuarios:active-session:{usuario}` | Identificador de la sesión del navegador | 30 s | Una sola sesión es propietaria; el heartbeat HTTP renueva el arrendamiento cada 10 s. Logout y `pagehide` liberan la clave; el TTL cubre cierres abruptos. |
+| `presence:{usuario}` | `online` | 30 s | Se crea/renueva al iniciar o mantener la sesión y se elimina al liberarla. Los sockets de sala la consultan cada segundo y difunden cambios a los demás integrantes. Redis mantiene `presence:room-members:{sala}` para reconciliar usuarios de la sala. |
 | `typing:{sala}:{usuario}` | `1` | 3 s | Se renueva al escribir; el navegador borra el indicador cuando deja de recibir eventos. |
 
 Para comprobar la operación de escritura en Redis, abre otra terminal antes de escribir en la sala:
@@ -134,7 +135,7 @@ La respuesta debe alternar entre `ms-usuarios-1` y `ms-usuarios-2` mientras amba
 ## Validación de esta entrega
 
 - HU-03: verificado con conexiones en instancias distintas; una instancia publicó y otra recibió el mismo `eventId` por Pub/Sub.
-- HU-04: verificado al detener `chat-server-2` durante 34 segundos. La clave de presencia venció (`TTL -2`) y el estado reflejó solo al usuario que seguía conectado.
+- HU-04: verificado en dos vistas abiertas: iniciar sesión sin entrar a una sala marca al usuario en verde en la sala del otro; abrir una sala en una vista nueva conserva en verde a todos los usuarios conectados; cerrar sesión quita únicamente el verde de ese usuario sin esperar al TTL. La propiedad y renovación de las claves están cubiertas por una prueba de regresión en Redis en memoria.
 - HU-05: el código establece la expiración de 3 segundos; la verificación en vivo con `MONITOR` o `TTL` queda como prueba manual pendiente.
 - HU-06: verificado en una sala con 55 eventos. La web cargó la segunda página de 50 y ocultó el botón al no quedar más páginas. `go test ./...` pasó en `ms-historial`.
 - HU-08: el worker entregó un evento al webhook y recibió HTTP 202.
