@@ -64,6 +64,15 @@ type roomMessage struct {
 	Instancia string `json:"instancia"`
 }
 
+type roomActivityFrame struct {
+	Type    string `json:"type"`
+	EventID string `json:"eventId"`
+	Tipo    string `json:"tipo"`
+	Sala    string `json:"sala"`
+	Usuario string `json:"usuario"`
+	Fecha   string `json:"fecha"`
+}
+
 type messageKeyRecord struct {
 	Event       entities.MessageEvent `json:"event"`
 	Fingerprint string                `json:"fingerprint"`
@@ -94,6 +103,46 @@ func (s *ChatService) Room(ctx context.Context, roomID, username string) (entiti
 		}
 	}
 	return entities.Room{}, ErrNotRoomMember
+}
+
+func (s *ChatService) RecordRoomActivity(ctx context.Context, roomID, username, activityType string) error {
+	roomID = strings.TrimSpace(roomID)
+	username = strings.TrimSpace(username)
+	if roomID == "" || username == "" ||
+		(activityType != entities.EventTypeEntry && activityType != entities.EventTypeExit) {
+		return ErrInvalidMessage
+	}
+
+	eventID, err := newUUID()
+	if err != nil {
+		return err
+	}
+	event := entities.MessageEvent{
+		EventID: eventID,
+		Tipo:    activityType,
+		Sala:    roomID,
+		Usuario: username,
+		Fecha:   time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if err := s.events.Publish(ctx, event); err != nil {
+		return fmt.Errorf("persist room activity event: %w", err)
+	}
+
+	realtime, err := json.Marshal(roomActivityFrame{
+		Type:    "activity",
+		EventID: event.EventID,
+		Tipo:    event.Tipo,
+		Sala:    event.Sala,
+		Usuario: event.Usuario,
+		Fecha:   event.Fecha,
+	})
+	if err != nil {
+		return fmt.Errorf("encode room activity event: %w", err)
+	}
+	if err := s.broadcaster.Publish(ctx, roomID, realtime); err != nil {
+		return fmt.Errorf("room activity persisted but realtime delivery failed: %w", err)
+	}
+	return nil
 }
 
 func (s *ChatService) SendMessage(ctx context.Context, roomID, username, clientMessageID, message string) (entities.MessageEvent, error) {
@@ -222,6 +271,7 @@ func (s *ChatService) eventForMessage(ctx context.Context, room, username, clien
 	record := messageKeyRecord{
 		Event: entities.MessageEvent{
 			EventID:   eventID,
+			Tipo:      entities.EventTypeMessage,
 			Sala:      room,
 			Usuario:   username,
 			Mensaje:   message,

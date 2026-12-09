@@ -34,9 +34,15 @@ func MigrateHistory(ctx context.Context, pool *pgxpool.Pool) error {
 			room_id TEXT NOT NULL,
 			username TEXT NOT NULL DEFAULT '',
 			message TEXT NOT NULL DEFAULT '',
-			sent_at TEXT NOT NULL DEFAULT ''
+			sent_at TEXT NOT NULL DEFAULT '',
+			event_type TEXT NOT NULL DEFAULT 'mensaje'
 		)`); err != nil {
 		return fmt.Errorf("create history_messages table: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		ALTER TABLE history_messages
+		ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT 'mensaje'`); err != nil {
+		return fmt.Errorf("add history event type: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		CREATE INDEX IF NOT EXISTS history_messages_room_id_id_idx
@@ -50,11 +56,15 @@ func MigrateHistory(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 func (r *PostgresMessageRepository) Save(ctx context.Context, message entities.Message) (bool, error) {
+	eventType := message.Tipo
+	if eventType == "" {
+		eventType = entities.EventTypeMessage
+	}
 	tag, err := r.pool.Exec(ctx, `
-		INSERT INTO history_messages (event_id, room_id, username, message, sent_at)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO history_messages (event_id, room_id, username, message, sent_at, event_type)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (event_id) DO NOTHING`,
-		message.EventID, message.Sala, message.Usuario, message.Mensaje, message.Fecha)
+		message.EventID, message.Sala, message.Usuario, message.Mensaje, message.Fecha, eventType)
 	if err != nil {
 		return false, fmt.Errorf("insert history message: %w", err)
 	}
@@ -85,7 +95,7 @@ func (r *PostgresMessageRepository) PageByRoom(ctx context.Context, room string,
 	}
 
 	rows, err := r.pool.Query(ctx, `
-		SELECT event_id, room_id, username, message, sent_at
+		SELECT event_id, room_id, username, message, sent_at, event_type
 		FROM history_messages
 		WHERE room_id = $1
 		ORDER BY id DESC
@@ -98,7 +108,7 @@ func (r *PostgresMessageRepository) PageByRoom(ctx context.Context, room string,
 	messages := make([]entities.Message, 0)
 	for rows.Next() {
 		var message entities.Message
-		if err := rows.Scan(&message.EventID, &message.Sala, &message.Usuario, &message.Mensaje, &message.Fecha); err != nil {
+		if err := rows.Scan(&message.EventID, &message.Sala, &message.Usuario, &message.Mensaje, &message.Fecha, &message.Tipo); err != nil {
 			return nil, 0, fmt.Errorf("read history message: %w", err)
 		}
 		messages = append(messages, message)

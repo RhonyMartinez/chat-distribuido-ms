@@ -23,6 +23,9 @@ func NewMemoryMessageRepository() *MemoryMessageRepository {
 func (r *MemoryMessageRepository) Save(_ context.Context, message entities.Message) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if message.Tipo == "" {
+		message.Tipo = entities.EventTypeMessage
+	}
 	if _, exists := r.seen[message.EventID]; exists {
 		return false, nil
 	}

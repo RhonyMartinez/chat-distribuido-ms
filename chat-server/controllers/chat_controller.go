@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
+	"unichat/chat-server/entities"
 	"unichat/chat-server/services"
 )
 
@@ -120,7 +121,7 @@ func (h *ChatController) Connect(c *gin.Context) {
 		connection.Close()
 		<-writerDone
 
-		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), time.Second)
+		cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 		if err := h.hub.MarkOffline(cleanupContext, username); err != nil {
 			log.Printf("instance=%s presence cleanup failed: %v", h.instance, err)
@@ -128,7 +129,16 @@ func (h *ChatController) Connect(c *gin.Context) {
 		if err := h.broadcastPresence(cleanupContext, roomID, room.Members); err != nil {
 			log.Printf("instance=%s presence broadcast failed: %v", h.instance, err)
 		}
+		if err := h.service.RecordRoomActivity(cleanupContext, roomID, username, entities.EventTypeExit); err != nil {
+			log.Printf("instance=%s room exit history failed: %v", h.instance, err)
+		}
 	}()
+
+	activityContext, activityCancel := context.WithTimeout(connectionContext, 5*time.Second)
+	if err := h.service.RecordRoomActivity(activityContext, roomID, username, entities.EventTypeEntry); err != nil {
+		log.Printf("instance=%s room entry history failed: %v", h.instance, err)
+	}
+	activityCancel()
 
 	if err := h.broadcastPresence(connectionContext, roomID, room.Members); err != nil {
 		log.Printf("instance=%s presence broadcast failed: %v", h.instance, err)

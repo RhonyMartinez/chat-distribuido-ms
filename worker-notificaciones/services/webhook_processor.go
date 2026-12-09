@@ -117,6 +117,17 @@ func (p *WebhookProcessor) ProcesarEvento(body []byte) (string, Outcome) {
 		log.Printf("destination=webhook attempt=1/%d eventId=%q result=permanent status=0", p.maxAttempts, eventID)
 		return eventID, OutcomePermanent
 	}
+	if event.Tipo == "" {
+		event.Tipo = entities.EventTypeMessage
+	}
+	switch event.Tipo {
+	case entities.EventTypeEntry, entities.EventTypeExit:
+		return eventID, OutcomeSuccess
+	case entities.EventTypeMessage:
+	default:
+		log.Printf("destination=webhook attempt=1/%d eventId=%q result=permanent status=0", p.maxAttempts, eventID)
+		return eventID, OutcomePermanent
+	}
 
 	payload, err := json.Marshal(webhookEvent{
 		EventID: event.EventID,

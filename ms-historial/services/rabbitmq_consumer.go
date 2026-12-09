@@ -79,7 +79,7 @@ func (c *RabbitMQConsumer) consumeConnection() bool {
 
 	for delivery := range deliveries {
 		persistContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := c.service.ProcesarMensaje(persistContext, delivery.Body)
+		err := c.service.ProcesarEvento(persistContext, delivery.Body)
 		cancel()
 		if err != nil {
 			if errors.Is(err, ErrInvalidEvent) {

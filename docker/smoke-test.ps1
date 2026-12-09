@@ -178,9 +178,33 @@ try {
 	}
 }
 
+$activityHistory = $null
+$entryEvents = @()
+$exitEvents = @()
+$activityDeadline = (Get-Date).AddSeconds(15)
+do {
+	Start-Sleep -Milliseconds 500
+	$activityHistory = Invoke-RestMethod -Uri "$BaseUrl/api/historial/$roomName`?pagina=1&limite=50" -TimeoutSec 10
+	$roomEvents = @($activityHistory.mensajes)
+	$entryEvents = @($roomEvents | Where-Object { $_.tipo -eq "entrada" -and $_.usuario -in @($username, $secondUsername) })
+	$exitEvents = @($roomEvents | Where-Object { $_.tipo -eq "salida" -and $_.usuario -in @($username, $secondUsername) })
+} while (($entryEvents.Count -lt 2 -or $exitEvents.Count -lt 2) -and (Get-Date) -lt $activityDeadline)
+if ($entryEvents.Count -ne 2 -or $exitEvents.Count -ne 2) {
+	throw "Expected two room entries and two exits in history; found $($entryEvents.Count) entries and $($exitEvents.Count) exits."
+}
+foreach ($member in @($username, $secondUsername)) {
+	if (@($entryEvents | Where-Object { $_.usuario -eq $member }).Count -ne 1) {
+		throw "Expected one room-entry event for $member."
+	}
+	if (@($exitEvents | Where-Object { $_.usuario -eq $member }).Count -ne 1) {
+		throw "Expected one room-exit event for $member."
+	}
+}
+
 Write-Output "Gateway health: OK ($($health.instancia))"
 Write-Output "User registration and retry: OK ($username)"
 Write-Output "Shared user lookup across replicas: OK ($($userReplicas -join ', '))"
 Write-Output "Room creation, listing and retry: OK ($roomName)"
 Write-Output "Room notifications and join idempotency: OK"
 Write-Output "WebSocket chat, cross-instance delivery, idempotency and history: OK"
+Write-Output "Room entry and exit history: OK ($($entryEvents.Count) entries, $($exitEvents.Count) exits)"

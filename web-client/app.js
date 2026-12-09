@@ -233,10 +233,32 @@ async function loadHistory(roomID) {
   try {
     const result = await api(`/api/historial/${encodeURIComponent(roomID)}?pagina=1&limite=50`);
     $("#message-list").replaceChildren();
-    for (const message of [...(result.mensajes || [])].reverse()) appendMessage(message);
+    for (const message of result.mensajes || []) appendHistoryEvent(message);
   } catch {
     showToast("No se pudo cargar el historial. Puedes seguir conversando.");
   }
+}
+
+function appendHistoryEvent(event) {
+  if (event.tipo === "entrada" || event.tipo === "salida") {
+    appendRoomActivity(event);
+    return;
+  }
+  appendMessage(event);
+}
+
+function appendRoomActivity(event) {
+  const action = event.tipo === "entrada" ? "entró a la sala" : "salió de la sala";
+  const date = new Date(event.fecha);
+  const time = Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+  const item = document.createElement("div");
+  item.className = "system-message room-activity";
+  item.textContent = `${event.usuario || "Un usuario"} ${action}${time ? ` · ${time}` : ""}`;
+  const list = $("#message-list");
+  list.append(item);
+  list.scrollTop = list.scrollHeight;
 }
 
 function connectSocket(room) {
@@ -256,6 +278,7 @@ function connectSocket(room) {
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
     if (message.type === "message") appendMessage(message);
+    if (message.type === "activity") appendRoomActivity(message);
     if (message.type === "presence") renderPresence(message.usuarios || []);
     if (message.type === "typing" && message.usuario !== state.username) {
       $("#typing-indicator").textContent = `${message.usuario} está escribiendo…`;

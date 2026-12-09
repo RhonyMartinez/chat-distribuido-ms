@@ -24,15 +24,23 @@ func NewHistoryService(repository repositories.MessageRepository) *HistoryServic
 	return &HistoryService{repository: repository}
 }
 
-func (s *HistoryService) ProcesarMensaje(ctx context.Context, body []byte) error {
-	var message entities.Message
-	if err := json.Unmarshal(body, &message); err != nil {
+func (s *HistoryService) ProcesarEvento(ctx context.Context, body []byte) error {
+	var event entities.Message
+	if err := json.Unmarshal(body, &event); err != nil {
 		return fmt.Errorf("%w: decode event JSON: %v", ErrInvalidEvent, err)
 	}
-	if strings.TrimSpace(message.EventID) == "" {
+	if strings.TrimSpace(event.EventID) == "" {
 		return ErrMissingEventID
 	}
-	if _, err := s.repository.Save(ctx, message); err != nil {
+	if event.Tipo == "" {
+		event.Tipo = entities.EventTypeMessage
+	}
+	switch event.Tipo {
+	case entities.EventTypeMessage, entities.EventTypeEntry, entities.EventTypeExit:
+	default:
+		return fmt.Errorf("%w: unsupported tipo %q", ErrInvalidEvent, event.Tipo)
+	}
+	if _, err := s.repository.Save(ctx, event); err != nil {
 		return fmt.Errorf("save history event: %w", err)
 	}
 	return nil

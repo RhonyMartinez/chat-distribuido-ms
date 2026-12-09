@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -107,11 +108,48 @@ func TestSendMessagePublishesStableEventWithRoomPreference(t *testing.T) {
 	if first.EventID == "" || retry.EventID != first.EventID || retry.Fecha != first.Fecha || !retry.Notificar {
 		t.Fatalf("replayed event changed: first=%#v retry=%#v", first, retry)
 	}
+	if first.Tipo != entities.EventTypeMessage {
+		t.Fatalf("message type = %q, want %q", first.Tipo, entities.EventTypeMessage)
+	}
 	if len(events.events) != 1 || events.events[0] != first {
 		t.Fatalf("idempotent retry published again: %#v", events.events)
 	}
 	if realtime.room != "general" || len(realtime.messages) != 1 {
 		t.Fatalf("realtime publication = room %q, messages %d", realtime.room, len(realtime.messages))
+	}
+}
+
+func TestRecordRoomActivityPersistsAndBroadcastsEntryAndExit(t *testing.T) {
+	events := &fakeEventPublisher{}
+	realtime := &fakeRoomBroadcaster{}
+	service := NewChatService(
+		fakeRoomDirectory{room: entities.Room{ID: "general", Members: []string{"ana"}}},
+		events,
+		realtime,
+		&fakeMessageKeyStore{},
+		"chat-server-1",
+		nil,
+	)
+
+	for _, activityType := range []string{entities.EventTypeEntry, entities.EventTypeExit} {
+		if err := service.RecordRoomActivity(context.Background(), "general", "ana", activityType); err != nil {
+			t.Fatalf("RecordRoomActivity(%q): %v", activityType, err)
+		}
+	}
+	if len(events.events) != 2 || len(realtime.messages) != 2 {
+		t.Fatalf("persisted/broadcast events = %d/%d, want 2/2", len(events.events), len(realtime.messages))
+	}
+	for i, expectedType := range []string{entities.EventTypeEntry, entities.EventTypeExit} {
+		if events.events[i].Tipo != expectedType || events.events[i].EventID == "" || events.events[i].Notificar {
+			t.Errorf("persisted event %d = %+v, want activity type %q with notifications disabled", i, events.events[i], expectedType)
+		}
+		var realtimeEvent roomActivityFrame
+		if err := json.Unmarshal(realtime.messages[i], &realtimeEvent); err != nil {
+			t.Fatalf("decode realtime activity %d: %v", i, err)
+		}
+		if realtimeEvent.Type != "activity" || realtimeEvent.Tipo != expectedType || realtimeEvent.EventID != events.events[i].EventID {
+			t.Errorf("realtime activity %d = %+v, want type %q and matching eventId", i, realtimeEvent, expectedType)
+		}
 	}
 }
 

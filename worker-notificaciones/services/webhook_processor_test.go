@@ -126,6 +126,34 @@ func TestInvalidEventsArePermanentWithoutWebhookCall(t *testing.T) {
 	}
 }
 
+func TestRoomActivityEventsDoNotSendExternalOrTelegramNotifications(t *testing.T) {
+	var webhookCalls atomic.Int32
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		webhookCalls.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer webhook.Close()
+
+	var telegramCalls atomic.Int32
+	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		telegramCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer telegram.Close()
+
+	processor := newTestProcessor(webhook.URL, webhook.Client(), nil, 4)
+	processor.WithTelegram(NewTelegramNotifier("token", "chat", telegram.URL, telegram.Client()))
+	for _, eventType := range []string{"entrada", "salida"} {
+		body := `{"eventId":"evt-` + eventType + `","tipo":"` + eventType + `","sala":"general","usuario":"ana","notificar":true}`
+		if _, outcome := processor.ProcesarEvento([]byte(body)); outcome != OutcomeSuccess {
+			t.Errorf("activity type %q outcome = %s, want success", eventType, outcome)
+		}
+	}
+	if webhookCalls.Load() != 0 || telegramCalls.Load() != 0 {
+		t.Fatalf("webhook/Telegram calls = %d/%d, want 0/0", webhookCalls.Load(), telegramCalls.Load())
+	}
+}
+
 func TestDuplicate202IsSuccess(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)

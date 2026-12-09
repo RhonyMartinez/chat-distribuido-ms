@@ -47,7 +47,8 @@ func TestPostgresMessageRepositoryPersistsDeduplicatesAndPages(t *testing.T) {
 	defer reopenedPool.Close()
 	reopenedRepository := NewPostgresMessageRepository(reopenedPool)
 	firstPage, total, err := reopenedRepository.PageByRoom(ctx, room, 1, 2)
-	if err != nil || total != 3 || len(firstPage) != 2 || firstPage[0].EventID != "event-2-"+room || firstPage[1].EventID != "event-3-"+room {
+	if err != nil || total != 3 || len(firstPage) != 2 || firstPage[0].EventID != "event-2-"+room ||
+		firstPage[1].EventID != "event-3-"+room || firstPage[0].Tipo != entities.EventTypeMessage {
 		t.Fatalf("page 1 = %+v, total %d, err %v; want events 2..3 of 3", firstPage, total, err)
 	}
 	secondPage, total, err := reopenedRepository.PageByRoom(ctx, room, 2, 2)

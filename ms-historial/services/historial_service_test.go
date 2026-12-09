@@ -13,25 +13,37 @@ func newTestHistoryService() *HistoryService {
 	return NewHistoryService(repositories.NewMemoryMessageRepository())
 }
 
-func TestProcesarMensajeValidDuplicateAndInvalid(t *testing.T) {
+func TestProcesarEventoValidDuplicateAndInvalid(t *testing.T) {
 	service := newTestHistoryService()
 	valid := []byte(`{"eventId":"evt-1","sala":"general","usuario":"ana","mensaje":"hola","fecha":"2026-12-08T15:04:05Z","notificar":true}`)
-	if err := service.ProcesarMensaje(context.Background(), valid); err != nil {
-		t.Fatalf("ProcesarMensaje(valid) error = %v", err)
+	if err := service.ProcesarEvento(context.Background(), valid); err != nil {
+		t.Fatalf("ProcesarEvento(valid) error = %v", err)
 	}
-	if err := service.ProcesarMensaje(context.Background(), valid); err != nil {
-		t.Fatalf("ProcesarMensaje(duplicate) error = %v", err)
+	if err := service.ProcesarEvento(context.Background(), valid); err != nil {
+		t.Fatalf("ProcesarEvento(duplicate) error = %v", err)
 	}
 	messages, total, err := service.Page(context.Background(), "general", 1, 50)
-	if err != nil || total != 1 || len(messages) != 1 || messages[0].EventID != "evt-1" || messages[0].Mensaje != "hola" {
+	if err != nil || total != 1 || len(messages) != 1 || messages[0].EventID != "evt-1" ||
+		messages[0].Mensaje != "hola" || messages[0].Tipo != entities.EventTypeMessage {
 		t.Fatalf("messages = %+v, want one decoded event", messages)
 	}
 
-	if err := service.ProcesarMensaje(context.Background(), []byte(`{"eventId":`)); err == nil {
-		t.Fatal("ProcesarMensaje(invalid JSON) returned nil")
+	entry := []byte(`{"eventId":"evt-2","tipo":"entrada","sala":"general","usuario":"luis","fecha":"2026-12-08T15:05:00Z"}`)
+	if err := service.ProcesarEvento(context.Background(), entry); err != nil {
+		t.Fatalf("ProcesarEvento(room entry) error = %v", err)
 	}
-	if err := service.ProcesarMensaje(context.Background(), []byte(`{"sala":"general"}`)); err == nil {
-		t.Fatal("ProcesarMensaje(missing eventId) returned nil")
+	messages, total, err = service.Page(context.Background(), "general", 1, 50)
+	if err != nil || total != 2 || len(messages) != 2 || messages[1].Tipo != entities.EventTypeEntry {
+		t.Fatalf("messages = %+v, total %d, err %v; want message and room entry", messages, total, err)
+	}
+	if err := service.ProcesarEvento(context.Background(), []byte(`{"eventId":`)); err == nil {
+		t.Fatal("ProcesarEvento(invalid JSON) returned nil")
+	}
+	if err := service.ProcesarEvento(context.Background(), []byte(`{"sala":"general"}`)); err == nil {
+		t.Fatal("ProcesarEvento(missing eventId) returned nil")
+	}
+	if err := service.ProcesarEvento(context.Background(), []byte(`{"eventId":"evt-3","tipo":"desconocido"}`)); err == nil {
+		t.Fatal("ProcesarEvento(unknown type) returned nil")
 	}
 }
 

@@ -103,6 +103,7 @@ button { cursor: pointer; }
 .message-meta time { color: #a6acb8; font-size: 9px; }
 .message-text { margin: 0; color: #535c6f; font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; }
 .system-message { align-self: center; color: #a3a9b5; font-size: 10px; }
+.room-activity { max-width: 100%; padding: 5px 10px; border-radius: 999px; background: #f3f4f8; text-align: center; }
 .typing-indicator { min-height: 15px; color: #959bab; font-size: 10px; }
 .composer { flex-shrink: 0; padding: 11px 13px 9px; border: 1px solid #e9ebf1; border-radius: 13px; background: #fcfcfe; box-shadow: 0 4px 14px rgba(30,40,70,.035); }
 .composer textarea { display: block; width: 100%; min-height: 34px; max-height: 100px; resize: none; border: 0; outline: 0; color: var(--ink); background: transparent; font-size: 12px; line-height: 1.5; }
